@@ -1,0 +1,228 @@
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+} from 'react';
+import { AppState, type AppStateStatus } from 'react-native';
+
+import type { UserProfile } from '@/models';
+import {
+  getServiceContainer,
+  type AuthService,
+  type AuthUser,
+} from '@/services';
+import { useSessionStateStore } from '@/store/sessionStateStore';
+
+export interface AuthContextValue {
+  user: AuthUser | null;
+  profile: UserProfile | null;
+  initializing: boolean;
+  signUp: (name: string, email: string, password: string) => Promise<void>;
+  signIn: (email: string, password: string) => Promise<void>;
+  signOut: () => Promise<void>;
+  sendPasswordReset: (email: string) => Promise<void>;
+  updateName: (name: string) => Promise<void>;
+  updateEmail: (newEmail: string, currentPassword: string) => Promise<void>;
+  updatePassword: (currentPassword: string, newPassword: string) => Promise<void>;
+  deleteAccount: (currentPassword: string) => Promise<void>;
+  refreshUser: () => Promise<void>;
+}
+
+const AuthContext = createContext<AuthContextValue | null>(null);
+
+interface AuthProviderProps {
+  children: React.ReactNode;
+  authService?: AuthService;
+}
+
+export function AuthProvider({ children, authService }: AuthProviderProps) {
+  const service = useMemo<AuthService>(
+    () => authService ?? getServiceContainer().services.auth,
+    [authService],
+  );
+
+  const [user, setUser] = useState<AuthUser | null>(null);
+  const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [initializing, setInitializing] = useState(true);
+
+  useEffect(() => {
+    let lastUid: string | null = null;
+    const unsubscribe = service.subscribeAuthState((nextUser) => {
+      const nextUid = nextUser?.uid ?? null;
+      if (nextUid !== lastUid) {
+        useSessionStateStore.getState().resetSessionState();
+        lastUid = nextUid;
+      }
+      setUser(nextUser);
+      if (!nextUser) {
+        setProfile(null);
+      }
+      setInitializing(false);
+    });
+    return unsubscribe;
+  }, [service]);
+
+  useEffect(() => {
+    if (!user) {
+      return;
+    }
+
+    const unsubscribe = service.subscribeProfile(
+      user.uid,
+      (nextProfile) => {
+        setProfile(nextProfile);
+      },
+      () => {
+        // Subscription errors are non-fatal for auth state; keep existing state.
+      },
+    );
+
+    return unsubscribe;
+  }, [service, user]);
+
+  // Reconcile Firestore profile email after a verified email change takes effect.
+  useEffect(() => {
+    if (!user || !profile) return;
+    service.reconcileProfileEmail(user, profile).catch(() => {
+      // Non-fatal: will retry on the next auth refresh or foreground resume.
+    });
+  }, [service, user, profile]);
+
+  // Refresh the auth user when returning to the foreground (e.g. after confirming
+  // an email change link in an external mail app).
+  useEffect(() => {
+    if (!user) return;
+    const handleAppStateChange = (nextState: AppStateStatus) => {
+      if (nextState === 'active') {
+        service
+          .reloadCurrentUser()
+          .then((refreshed) => {
+            if (refreshed) {
+              setUser(refreshed);
+            }
+          })
+          .catch(() => {});
+      }
+    };
+    const sub = AppState.addEventListener('change', handleAppStateChange);
+    return () => sub.remove();
+  }, [service, user]);
+
+  const signUp = useCallback(
+    async (name: string, email: string, password: string) => {
+      const result = await service.signUp(name, email, password);
+      setUser(result.user);
+      setProfile(result.profile);
+    },
+    [service],
+  );
+
+  const signIn = useCallback(
+    async (email: string, password: string) => {
+      const signedInUser = await service.signIn(email, password);
+      setUser(signedInUser);
+    },
+    [service],
+  );
+
+  const signOut = useCallback(async () => {
+    await service.signOut();
+    useSessionStateStore.getState().resetSessionState();
+    setUser(null);
+    setProfile(null);
+  }, [service]);
+
+  const sendPasswordReset = useCallback(
+    async (email: string) => {
+      await service.sendPasswordReset(email);
+    },
+    [service],
+  );
+
+  const updateName = useCallback(
+    async (name: string) => {
+      await service.updateName(name);
+      const trimmed = name.trim();
+      setUser((prev) => (prev ? { ...prev, displayName: trimmed } : prev));
+      setProfile((prev) => (prev ? { ...prev, name: trimmed } : prev));
+    },
+    [service],
+  );
+
+  const updateEmail = useCallback(
+    async (newEmail: string, currentPassword: string) => {
+      await service.updateEmail(newEmail, currentPassword);
+    },
+    [service],
+  );
+
+  const updatePassword = useCallback(
+    async (currentPassword: string, newPassword: string) => {
+      await service.updatePassword(currentPassword, newPassword);
+    },
+    [service],
+  );
+
+  const deleteAccount = useCallback(
+    async (currentPassword: string) => {
+      await service.deleteAccount(currentPassword);
+      useSessionStateStore.getState().resetSessionState();
+      setUser(null);
+      setProfile(null);
+    },
+    [service],
+  );
+
+  const refreshUser = useCallback(async () => {
+    const refreshed = await service.reloadCurrentUser();
+    if (refreshed) {
+      setUser(refreshed);
+    }
+  }, [service]);
+
+  const activeProfile = user ? profile : null;
+
+  const value = useMemo<AuthContextValue>(
+    () => ({
+      user,
+      profile: activeProfile,
+      initializing,
+      signUp,
+      signIn,
+      signOut,
+      sendPasswordReset,
+      updateName,
+      updateEmail,
+      updatePassword,
+      deleteAccount,
+      refreshUser,
+    }),
+    [
+      user,
+      activeProfile,
+      initializing,
+      signUp,
+      signIn,
+      signOut,
+      sendPasswordReset,
+      updateName,
+      updateEmail,
+      updatePassword,
+      deleteAccount,
+      refreshUser,
+    ],
+  );
+
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
+}
+
+export function useAuth(): AuthContextValue {
+  const ctx = useContext(AuthContext);
+  if (!ctx) {
+    throw new Error('useAuth must be used within an AuthProvider.');
+  }
+  return ctx;
+}

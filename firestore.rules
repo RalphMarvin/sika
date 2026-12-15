@@ -1,0 +1,148 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Deny all access by default.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isOwner(uid) {
+      return request.auth != null && request.auth.uid == uid;
+    }
+
+    function isValidMonthKey(value) {
+      return value is string && value.matches('^\\d{4}-(0[1-9]|1[0-2])$');
+    }
+
+    function isValidCategory(value) {
+      return value in [
+        'food',
+        'household',
+        'transport',
+        'utilities',
+        'health',
+        'savings',
+        'other'
+      ];
+    }
+
+    function isNonNegativeInt(value) {
+      return value is int && value >= 0;
+    }
+
+    function isValidName(value) {
+      return value is string && value.size() >= 1 && value.size() <= 60;
+    }
+
+    function isValidOptionalNote(data) {
+      return !('note' in data) || (data.note is string && data.note.size() <= 200);
+    }
+
+    // users/{uid} -> UserProfile
+    match /users/{uid} {
+      function isValidUserProfile(data) {
+        return data.keys().hasOnly(['uid', 'name', 'email', 'createdAt', 'updatedAt'])
+          && data.uid is string
+          && data.uid == uid
+          && isValidName(data.name)
+          && data.email is string
+          && data.email.size() >= 3
+          && data.email.size() <= 254
+          && data.createdAt is timestamp
+          && data.updatedAt is timestamp;
+      }
+
+      allow read: if isOwner(uid);
+      allow create: if isOwner(uid) && isValidUserProfile(request.resource.data);
+      allow update: if isOwner(uid)
+        && isValidUserProfile(request.resource.data)
+        && request.resource.data.uid == resource.data.uid
+        && request.resource.data.createdAt == resource.data.createdAt;
+      allow delete: if isOwner(uid);
+
+      // users/{uid}/items/{itemId} -> BudgetItem
+      match /items/{itemId} {
+        function isValidBudgetItem(data) {
+          return data.keys().hasOnly([
+              'name',
+              'category',
+              'budgetedAmount',
+              'isEstimate',
+              'note',
+              'startMonth',
+              'endMonth',
+              'createdAt',
+              'updatedAt'
+            ])
+            && isValidName(data.name)
+            && isValidCategory(data.category)
+            && isNonNegativeInt(data.budgetedAmount)
+            && data.isEstimate is bool
+            && isValidOptionalNote(data)
+            && isValidMonthKey(data.startMonth)
+            && (data.endMonth == null || isValidMonthKey(data.endMonth))
+            && data.createdAt is timestamp
+            && data.updatedAt is timestamp;
+        }
+
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid) && isValidBudgetItem(request.resource.data);
+        allow update: if isOwner(uid)
+          && isValidBudgetItem(request.resource.data)
+          && request.resource.data.createdAt == resource.data.createdAt;
+        allow delete: if isOwner(uid);
+      }
+
+      // users/{uid}/months/{monthKey} -> MonthBudget
+      match /months/{monthKey} {
+        function isValidMonthBudget(data) {
+          return data.keys().hasOnly(['monthKey', 'totalBudget', 'createdAt', 'updatedAt'])
+            && isValidMonthKey(monthKey)
+            && data.monthKey == monthKey
+            && isNonNegativeInt(data.totalBudget)
+            && data.createdAt is timestamp
+            && data.updatedAt is timestamp;
+        }
+
+        allow get: if isOwner(uid) && isValidMonthKey(monthKey);
+        allow list: if isOwner(uid);
+        allow create: if isOwner(uid) && isValidMonthBudget(request.resource.data);
+        allow update: if isOwner(uid)
+          && isValidMonthBudget(request.resource.data)
+          && request.resource.data.monthKey == resource.data.monthKey
+          && request.resource.data.createdAt == resource.data.createdAt;
+        allow delete: if isOwner(uid) && isValidMonthKey(monthKey);
+
+        // users/{uid}/months/{monthKey}/records/{itemId} -> ItemRecord
+        match /records/{itemId} {
+          function isValidItemRecord(data) {
+            return data.keys().hasOnly([
+                'itemId',
+                'monthKey',
+                'purchased',
+                'actualAmount',
+                'purchasedAt',
+                'updatedAt'
+              ])
+              && isValidMonthKey(monthKey)
+              && data.itemId == itemId
+              && data.monthKey == monthKey
+              && data.purchased is bool
+              && (data.actualAmount == null || isNonNegativeInt(data.actualAmount))
+              && (data.purchasedAt == null || data.purchasedAt is timestamp)
+              && data.updatedAt is timestamp;
+          }
+
+          allow read: if isOwner(uid) && isValidMonthKey(monthKey);
+          allow create: if isOwner(uid) && isValidItemRecord(request.resource.data);
+          allow update: if isOwner(uid)
+            && isValidItemRecord(request.resource.data)
+            && request.resource.data.itemId == resource.data.itemId
+            && request.resource.data.monthKey == resource.data.monthKey;
+          allow delete: if isOwner(uid) && isValidMonthKey(monthKey);
+        }
+      }
+    }
+  }
+}
