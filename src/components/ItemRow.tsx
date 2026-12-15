@@ -1,4 +1,10 @@
-import { Check, MoreHorizontal } from 'lucide-react-native';
+import {
+  AlertTriangle,
+  Check,
+  Clock,
+  Cloud,
+  MoreHorizontal,
+} from 'lucide-react-native';
 import React, { useEffect } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import Animated, {
@@ -43,6 +49,13 @@ export function ItemRow({ item, onToggle, onOpenActions }: ItemRowProps) {
     item.actualAmount !== null &&
     item.actualAmount !== item.budgetedAmount;
 
+  const syncA11ySuffix =
+    item.syncStatus === 'pending'
+      ? ', pending sync'
+      : item.syncStatus === 'failed'
+        ? ', failed to sync'
+        : '';
+
   return (
     <View style={[styles.card, item.purchased && styles.cardPurchased]}>
       <Pressable
@@ -52,7 +65,7 @@ export function ItemRow({ item, onToggle, onOpenActions }: ItemRowProps) {
         disabled={item.isPending}
         accessibilityRole="checkbox"
         accessibilityState={{ checked: item.purchased, busy: item.isPending }}
-        accessibilityLabel={`${item.name}, ${meta.label}, ${priceDisplay}${item.purchased ? ', purchased' : ', to buy'}. Long press for edit or delete.`}
+        accessibilityLabel={`${item.name}, ${meta.label}, ${priceDisplay}${item.purchased ? ', purchased' : ', to buy'}${syncA11ySuffix}. Long press for edit or delete.`}
         android_ripple={{ color: alpha.ink06 }}
         style={styles.rowPressable}
       >
@@ -78,6 +91,29 @@ export function ItemRow({ item, onToggle, onOpenActions }: ItemRowProps) {
             >
               {item.name}
             </Text>
+            {item.syncStatus === 'pending' ? (
+              <View
+                style={styles.syncIconWrap}
+                accessible
+                accessibilityLabel="Pending sync"
+              >
+                <Cloud size={14} color={colors.muted} strokeWidth={2.1} />
+                <Clock
+                  size={8}
+                  color={colors.muted}
+                  strokeWidth={2.6}
+                  style={styles.syncClockBadge}
+                />
+              </View>
+            ) : item.syncStatus === 'failed' ? (
+              <View
+                style={styles.syncIconWrap}
+                accessible
+                accessibilityLabel="Failed to sync"
+              >
+                <AlertTriangle size={14} color={colors.danger} strokeWidth={2.3} />
+              </View>
+            ) : null}
           </View>
           <View style={styles.metaRow}>
             <View style={[styles.chip, { backgroundColor: meta.color }]}>
@@ -171,6 +207,19 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
+  },
+  syncIconWrap: {
+    width: 16,
+    height: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  syncClockBadge: {
+    position: 'absolute',
+    right: -1,
+    bottom: 0,
+    backgroundColor: colors.white,
+    borderRadius: 6,
   },
   name: {
     flexShrink: 1,

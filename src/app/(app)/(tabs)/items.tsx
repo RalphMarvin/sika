@@ -29,6 +29,7 @@ import { OfflineBanner } from '@/components/OfflineBanner';
 import { PriceConfirmSheet } from '@/components/PriceConfirmSheet';
 import { RolloverBanner } from '@/components/RolloverBanner';
 import { ItemsSkeleton } from '@/components/Skeletons';
+import { FailedSyncBanner, SyncStatusChip } from '@/components/SyncStatusChip';
 import { useToast } from '@/components/Toast';
 import { useBudgetActions, useMonthData, useSelectedMonth } from '@/hooks';
 import { formatMinorMoney } from '@/lib/money';
@@ -144,9 +145,13 @@ export default function ItemsScreen() {
 
   const listHeader = (
     <View style={styles.headerBlock}>
-      <Text style={styles.title}>Budget items</Text>
+      <View style={styles.titleRow}>
+        <Text style={styles.title}>Budget items</Text>
+        <SyncStatusChip />
+      </View>
 
       <OfflineBanner />
+      <FailedSyncBanner />
 
       <MonthSwitcher monthKey={monthKey} onPrev={prev} onNext={next} />
 
@@ -434,6 +439,12 @@ const styles = StyleSheet.create({
   headerBlock: {
     gap: spacing.md,
     marginBottom: spacing.lg,
+  },
+  titleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing.sm,
   },
   title: {
     ...typography.screenTitle,

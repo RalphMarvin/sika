@@ -3,7 +3,6 @@ import {
   doc,
   getDocs,
   onSnapshot,
-  serverTimestamp,
   setDoc,
   Timestamp,
   type Firestore,
@@ -12,14 +11,14 @@ import {
 import { itemRecordConverter } from '../data/converters/index.ts';
 import { mapFirebaseError } from '../lib/errors.ts';
 import type { ItemRecord, MonthKey, UpsertItemRecordData } from '../models/index.ts';
-import type { ErrorCallback, Unsubscribe } from './types.ts';
+import type { ErrorCallback, SnapshotMeta, Unsubscribe } from './types.ts';
 
 export interface RecordRepository {
   getForMonth(uid: string, monthKey: MonthKey): Promise<ItemRecord[]>;
   subscribeForMonth(
     uid: string,
     monthKey: MonthKey,
-    cb: (records: ItemRecord[]) => void,
+    cb: (records: ItemRecord[], meta?: SnapshotMeta) => void,
     onError?: ErrorCallback,
   ): Unsubscribe;
   upsert(
@@ -27,14 +26,22 @@ export interface RecordRepository {
     monthKey: MonthKey,
     itemId: string,
     data: UpsertItemRecordData,
+    updatedAt?: Date,
   ): Promise<void>;
   markPurchased(
     uid: string,
     monthKey: MonthKey,
     itemId: string,
     actualAmount: number | null,
+    purchasedAt?: Date,
+    updatedAt?: Date,
   ): Promise<void>;
-  markUnpurchased(uid: string, monthKey: MonthKey, itemId: string): Promise<void>;
+  markUnpurchased(
+    uid: string,
+    monthKey: MonthKey,
+    itemId: string,
+    updatedAt?: Date,
+  ): Promise<void>;
 }
 
 export class FirestoreRecordRepository implements RecordRepository {
@@ -66,13 +73,20 @@ export class FirestoreRecordRepository implements RecordRepository {
   subscribeForMonth(
     uid: string,
     monthKey: MonthKey,
-    cb: (records: ItemRecord[]) => void,
+    cb: (records: ItemRecord[], meta?: SnapshotMeta) => void,
     onError?: ErrorCallback,
   ): Unsubscribe {
     return onSnapshot(
       this.recordsCollection(uid, monthKey),
+      { includeMetadataChanges: true },
       (snapshot) => {
-        cb(snapshot.docs.map((docSnap) => docSnap.data()));
+        cb(
+          snapshot.docs.map((docSnap) => docSnap.data()),
+          {
+            fromCache: snapshot.metadata.fromCache,
+            hasPendingWrites: snapshot.metadata.hasPendingWrites,
+          },
+        );
       },
       (error) => {
         onError?.(
@@ -87,6 +101,7 @@ export class FirestoreRecordRepository implements RecordRepository {
     monthKey: MonthKey,
     itemId: string,
     data: UpsertItemRecordData,
+    updatedAt?: Date,
   ): Promise<void> {
     try {
       await setDoc(
@@ -97,7 +112,7 @@ export class FirestoreRecordRepository implements RecordRepository {
           purchased: data.purchased,
           actualAmount: data.actualAmount,
           purchasedAt: data.purchasedAt ? Timestamp.fromDate(data.purchasedAt) : null,
-          updatedAt: serverTimestamp(),
+          updatedAt: updatedAt ? Timestamp.fromDate(updatedAt) : Timestamp.now(),
         },
         { merge: true },
       );
@@ -111,8 +126,14 @@ export class FirestoreRecordRepository implements RecordRepository {
     monthKey: MonthKey,
     itemId: string,
     actualAmount: number | null,
+    purchasedAt?: Date,
+    updatedAt?: Date,
   ): Promise<void> {
     try {
+      const boughtTs = purchasedAt
+        ? Timestamp.fromDate(purchasedAt)
+        : Timestamp.now();
+      const updatedTs = updatedAt ? Timestamp.fromDate(updatedAt) : boughtTs;
       await setDoc(
         this.rawRecordDocRef(uid, monthKey, itemId),
         {
@@ -120,8 +141,8 @@ export class FirestoreRecordRepository implements RecordRepository {
           monthKey,
           purchased: true,
           actualAmount,
-          purchasedAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
+          purchasedAt: boughtTs,
+          updatedAt: updatedTs,
         },
         { merge: true },
       );
@@ -134,6 +155,7 @@ export class FirestoreRecordRepository implements RecordRepository {
     uid: string,
     monthKey: MonthKey,
     itemId: string,
+    updatedAt?: Date,
   ): Promise<void> {
     try {
       await setDoc(
@@ -144,7 +166,7 @@ export class FirestoreRecordRepository implements RecordRepository {
           purchased: false,
           actualAmount: null,
           purchasedAt: null,
-          updatedAt: serverTimestamp(),
+          updatedAt: updatedAt ? Timestamp.fromDate(updatedAt) : Timestamp.now(),
         },
         { merge: true },
       );

@@ -104,7 +104,53 @@ All subscriptions are scoped to a single `uid` and `monthKey` (`YYYY-MM`), with 
 | **Add / Edit Item modal** (`useMonthData(M)`) | Same 3 scoped listeners for `M` | `1 + N + P` |
 | **Settings** | Reuses `AuthContext` profile listener | 0 extra reads |
 
-*Note on offline behavior:* The Firebase JS SDK on React Native uses an in-memory cache (no persistent disk cache). `OfflineBanner` (powered by `expo-network`) surfaces connectivity loss gracefully, and writes that require server verification fail with a clear friendly error message and roll back optimistic UI rather than failing silently.
+*Note on offline behavior:* Because the Firebase JS SDK on React Native only provides an in-memory cache (no IndexedDB disk persistence), Sika implements its own local-first persistence and background sync layer on top of `@react-native-async-storage/async-storage` and `@react-native-community/netinfo` (both Expo Go compatible).
+
+---
+
+## Local-first persistence & background sync
+
+### Architecture of the local layer
+
+- **Client-generated IDs (`src/local/id.ts`):** New items receive a deterministic 20-character Firestore-style ID and client-side `Timestamp` on the device before any network call. Purchase records already use `itemId` as their document ID.
+- **Per-uid LocalStore (`src/local/LocalStore.ts`):** Persisted in AsyncStorage under `sika:v1:*:{uid}`:
+  - **Read cache (`months`):** Last known authoritative server state per month (`budget`, `previousMonthBudget`, `items`, `records`), updated whenever a non-cache Firestore snapshot arrives and hydrated on app start so screens render immediately even offline after an app restart.
+  - **Outbox (`outbox`):** Ordered FIFO queue of pending mutations (`addItem`, `updateItem`, `removeItem`, `setPurchased`, `setMonthBudget`), durably persisted on every enqueue.
+  - **Failed list (`failed`):** Permanently failed operations surfaced to the user with **Retry** and **Discard** actions so data is never silently dropped.
+- **Merged view reducer (`src/local/applyPending.ts`):** Pure reducer computing `view = cached server state + pending/failed outbox ops`, plus per-item sync badges (`synced`, `pending`, `failed`). `useMonthData` feeds the merged state into the unchanged pure `BudgetService` summary and breakdown functions.
+- **Instant services:** `ItemService` and `BudgetService` validate inputs, commit to `LocalStore`, trigger `SyncEngine` in the background, and resolve in milliseconds without awaiting Firestore server acknowledgment. Repositories remain the only layer importing `firebase/firestore`.
+
+### Sync lifecycle (`src/sync/SyncEngine.ts`)
+
+1. **Single-flight FIFO flush:** Only one flush runs at a time, draining the active user's outbox in strict FIFO order and removing each op once Firestore acknowledges it.
+2. **Triggers:** After every local enqueue, on app start once auth is ready, when `AppState` returns to `active`, when `@react-native-community/netinfo` reports connectivity returning, and when a Firestore snapshot arrives with `metadata.fromCache === false`.
+3. **Retries & error classification:**
+   - **Transient failures** (`unavailable`, `deadline-exceeded`, `network-request-failed`, `NETWORK_ERROR`) retry with exponential backoff plus jitter (capped at 60s).
+   - **Permanent failures** (`permission-denied`, `invalid-argument`, validation errors) move to the **failed** list without blocking subsequent ops, and show a banner + Settings section with **Retry** and **Discard**.
+4. **Account isolation:** Every key and flush is scoped to `uid`. Signing out pauses syncing and keeps the user's outbox on the device (with a warning if unsynced changes exist) so changes sync the next time that account signs in. Account deletion permanently clears that user's local cache and outbox.
+
+### Conflict policy
+
+- **Last write wins per document** by client timestamp (`updatedAtMs` / `createdAt`).
+- **Delete wins over edit:** A hard-delete (or soft-remove ending before the viewed month) supersedes earlier or concurrent edits to the same item.
+- **Idempotent replays:** Writes use `setDoc(..., { merge: true })` on deterministic document paths with client-supplied `Timestamp` values (preserving `createdAt` on updates/replays), and deletes are naturally idempotent, so replaying an op after a crash or retry never creates duplicates.
+
+### Limitations
+
+- Web-style Firestore IndexedDB persistence is not available in React Native with the Firebase JS SDK; offline durability is therefore provided by Sika's AsyncStorage read cache and outbox rather than Firestore's internal cache.
+- Auth account-management operations (sign in/up, email/password change, account deletion) still require an active internet connection.
+- Concurrent edits to the same document from two devices while both are offline resolve via last-write-wins by client clock rather than field-level CRDTs.
+
+---
+
+## Manual QA checklist (offline & sync)
+
+1. **Airplane mode on:** Add 5 items quickly with **"Save & add another"**; all 5 appear instantly with the offline banner and per-item pending (cloud-with-clock) icons.
+2. **Cold restart offline:** Kill the app while still offline, then reopen offline; all cached data and the 5 pending items are still visible.
+3. **Reconnect:** Turn the connection back on; pending icons clear, the offline banner disappears, **"All changes synced"** appears briefly, and the items exist in the Firebase Console with no duplicates.
+4. **Offline edits & ticks:** Tick/untick items, edit an item, and update the month budget while offline, then reconnect; the final state matches in Firestore.
+5. **Permanent error handling:** Force a `permission-denied` op; it moves to the failed list ("1 change couldn't be saved" with Retry & Discard) without blocking subsequent ops.
+6. **Sign out with pending changes:** Attempt to sign out while ops are pending; the unsynced-changes warning appears, and after signing back in, the pending changes sync automatically.
 
 ---
 

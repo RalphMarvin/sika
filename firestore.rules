@@ -62,6 +62,9 @@ service cloud.firestore {
       allow delete: if isOwner(uid);
 
       // users/{uid}/items/{itemId} -> BudgetItem
+      // Accepts client-generated IDs and client-supplied Timestamp values.
+      // Idempotent merge replays (set with merge: true) pass update validation
+      // because addItem replays keep the original createdAt and updateItem omits createdAt.
       match /items/{itemId} {
         function isValidBudgetItem(data) {
           return data.keys().hasOnly([

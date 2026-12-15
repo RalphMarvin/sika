@@ -1,4 +1,4 @@
-import { useCallback, useRef } from 'react';
+import { useCallback } from 'react';
 
 import { useToast } from '@/components/Toast';
 import { useAuth } from '@/contexts/AuthContext';
@@ -9,7 +9,6 @@ import {
   type AddBudgetItemInput,
   type UpdateBudgetItemInput,
 } from '@/services';
-import { useSessionStateStore } from '@/store/sessionStateStore';
 
 export interface BudgetActions {
   saveBudget: (monthKey: MonthKey, totalBudgetMinor: number) => Promise<MonthBudget>;
@@ -29,16 +28,14 @@ export interface BudgetActions {
 }
 
 /**
- * Wraps BudgetService, ItemService, and MonthRepository with friendly error
- * mapping, snackbar notifications on failure, and optimistic UI for purchase ticks.
+ * Wraps local-first BudgetService and ItemService mutations with friendly error
+ * mapping and snackbar notifications. All mutations commit to the durable local
+ * outbox and resolve in milliseconds without blocking on the network.
  */
 export function useBudgetActions(): BudgetActions {
   const { user } = useAuth();
   const uid = user?.uid ?? null;
   const { showToast } = useToast();
-  const setOptimisticRecord = useSessionStateStore((s) => s.setOptimisticRecord);
-  const clearOptimisticRecord = useSessionStateStore((s) => s.clearOptimisticRecord);
-  const inFlightToggleKeys = useRef(new Set<string>());
 
   const requireUid = useCallback((): string => {
     if (!uid) {
@@ -59,10 +56,10 @@ export function useBudgetActions(): BudgetActions {
   const saveBudget = useCallback(
     async (monthKey: MonthKey, totalBudgetMinor: number): Promise<MonthBudget> => {
       try {
-        const uid = requireUid();
+        const activeUid = requireUid();
         const { services } = getServiceContainer();
         return await services.budget.createOrUpdateMonthBudget(
-          uid,
+          activeUid,
           monthKey,
           totalBudgetMinor,
         );
@@ -76,9 +73,13 @@ export function useBudgetActions(): BudgetActions {
   const copyPreviousMonthBudget = useCallback(
     async (monthKey: MonthKey, totalBudgetMinor: number): Promise<MonthBudget> => {
       try {
-        const uid = requireUid();
-        const { repositories } = getServiceContainer();
-        return await repositories.month.setBudget(uid, monthKey, totalBudgetMinor);
+        const activeUid = requireUid();
+        const { services } = getServiceContainer();
+        return await services.budget.createOrUpdateMonthBudget(
+          activeUid,
+          monthKey,
+          totalBudgetMinor,
+        );
       } catch (error) {
         return handleFailure(
           error,
@@ -92,9 +93,9 @@ export function useBudgetActions(): BudgetActions {
   const addItem = useCallback(
     async (monthKey: MonthKey, input: AddBudgetItemInput): Promise<BudgetItem> => {
       try {
-        const uid = requireUid();
+        const activeUid = requireUid();
         const { services } = getServiceContainer();
-        return await services.item.addItem(uid, monthKey, input);
+        return await services.item.addItem(activeUid, monthKey, input);
       } catch (error) {
         return handleFailure(error, 'Could not add item. Please try again.');
       }
@@ -105,9 +106,9 @@ export function useBudgetActions(): BudgetActions {
   const updateItem = useCallback(
     async (itemId: string, updates: UpdateBudgetItemInput): Promise<void> => {
       try {
-        const uid = requireUid();
+        const activeUid = requireUid();
         const { services } = getServiceContainer();
-        await services.item.updateItem(uid, itemId, updates);
+        await services.item.updateItem(activeUid, itemId, updates);
       } catch (error) {
         handleFailure(error, 'Could not update item. Please try again.');
       }
@@ -118,9 +119,9 @@ export function useBudgetActions(): BudgetActions {
   const removeItem = useCallback(
     async (itemId: string, monthKey: MonthKey): Promise<void> => {
       try {
-        const uid = requireUid();
+        const activeUid = requireUid();
         const { services } = getServiceContainer();
-        await services.item.removeItem(uid, itemId, monthKey);
+        await services.item.removeItem(activeUid, itemId, monthKey);
       } catch (error) {
         handleFailure(error, 'Could not remove item. Please try again.');
       }
@@ -134,56 +135,33 @@ export function useBudgetActions(): BudgetActions {
       itemId: string,
       actualAmountMinor?: number,
     ): Promise<void> => {
-      const uid = requireUid();
-      const flightKey = `${uid}:${monthKey}:${itemId}`;
-      if (inFlightToggleKeys.current.has(flightKey)) return;
-
-      inFlightToggleKeys.current.add(flightKey);
-      setOptimisticRecord(uid, monthKey, itemId, {
-        purchased: true,
-        actualAmount: actualAmountMinor ?? null,
-        purchasedAt: new Date(),
-      });
-
       try {
+        const activeUid = requireUid();
         const { services } = getServiceContainer();
-        await services.item.markPurchased(uid, itemId, monthKey, actualAmountMinor);
+        await services.item.markPurchased(
+          activeUid,
+          itemId,
+          monthKey,
+          actualAmountMinor,
+        );
       } catch (error) {
-        clearOptimisticRecord(uid, monthKey, itemId);
         handleFailure(error, 'Could not mark item as purchased. Please try again.');
-      } finally {
-        inFlightToggleKeys.current.delete(flightKey);
-        clearOptimisticRecord(uid, monthKey, itemId);
       }
     },
-    [requireUid, setOptimisticRecord, clearOptimisticRecord, handleFailure],
+    [requireUid, handleFailure],
   );
 
   const unmarkPurchased = useCallback(
     async (monthKey: MonthKey, itemId: string): Promise<void> => {
-      const uid = requireUid();
-      const flightKey = `${uid}:${monthKey}:${itemId}`;
-      if (inFlightToggleKeys.current.has(flightKey)) return;
-
-      inFlightToggleKeys.current.add(flightKey);
-      setOptimisticRecord(uid, monthKey, itemId, {
-        purchased: false,
-        actualAmount: null,
-        purchasedAt: null,
-      });
-
       try {
+        const activeUid = requireUid();
         const { services } = getServiceContainer();
-        await services.item.unmarkPurchased(uid, itemId, monthKey);
+        await services.item.unmarkPurchased(activeUid, itemId, monthKey);
       } catch (error) {
-        clearOptimisticRecord(uid, monthKey, itemId);
         handleFailure(error, 'Could not unmark item. Please try again.');
-      } finally {
-        inFlightToggleKeys.current.delete(flightKey);
-        clearOptimisticRecord(uid, monthKey, itemId);
       }
     },
-    [requireUid, setOptimisticRecord, clearOptimisticRecord, handleFailure],
+    [requireUid, handleFailure],
   );
 
   return {

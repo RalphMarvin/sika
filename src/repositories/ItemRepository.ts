@@ -7,9 +7,8 @@ import {
   onSnapshot,
   orderBy,
   query,
-  serverTimestamp,
   setDoc,
-  updateDoc,
+  Timestamp,
   where,
   writeBatch,
   type Firestore,
@@ -24,17 +23,22 @@ import type {
   MonthKey,
   UpdateBudgetItemData,
 } from '../models/index.ts';
-import type { ErrorCallback, Unsubscribe } from './types.ts';
+import type { ErrorCallback, SnapshotMeta, Unsubscribe } from './types.ts';
 
 export interface ItemRepository {
   create(uid: string, data: CreateBudgetItemData): Promise<BudgetItem>;
-  update(uid: string, itemId: string, partial: UpdateBudgetItemData): Promise<void>;
+  update(
+    uid: string,
+    itemId: string,
+    partial: UpdateBudgetItemData,
+    updatedAt?: Date,
+  ): Promise<void>;
   get(uid: string, itemId: string): Promise<BudgetItem | null>;
   listActiveInMonth(uid: string, monthKey: MonthKey): Promise<BudgetItem[]>;
   subscribeActiveInMonth(
     uid: string,
     monthKey: MonthKey,
-    cb: (items: BudgetItem[]) => void,
+    cb: (items: BudgetItem[], meta?: SnapshotMeta) => void,
     onError?: ErrorCallback,
   ): Unsubscribe;
   /**
@@ -46,6 +50,7 @@ export interface ItemRepository {
     itemId: string,
     endMonth: MonthKey,
     fromMonthKey: MonthKey,
+    updatedAt?: Date,
   ): Promise<void>;
   /**
    * Hard-deletes an item and its per-month records in a single batched write.
@@ -95,9 +100,13 @@ export class FirestoreItemRepository implements ItemRepository {
 
   async create(uid: string, data: CreateBudgetItemData): Promise<BudgetItem> {
     try {
-      const ref = doc(this.itemsCollection(uid));
-      const now = new Date();
-      await setDoc(ref, {
+      const ref = data.id
+        ? this.itemDocRef(uid, data.id)
+        : doc(this.itemsCollection(uid));
+      const createdAt = data.createdAt ?? new Date();
+      const updatedAt = data.updatedAt ?? createdAt;
+
+      const item: BudgetItem = {
         id: ref.id,
         name: data.name,
         category: data.category,
@@ -106,18 +115,14 @@ export class FirestoreItemRepository implements ItemRepository {
         ...(data.note !== undefined ? { note: data.note } : {}),
         startMonth: data.startMonth,
         endMonth: data.endMonth,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-      const snap = await getDoc(ref);
-      return snap.exists()
-        ? snap.data()
-        : {
-            id: ref.id,
-            ...data,
-            createdAt: now,
-            updatedAt: now,
-          };
+        createdAt,
+        updatedAt,
+      };
+
+      // Idempotent setDoc with merge: replaying the same create op with the same
+      // client ID and createdAt succeeds on both initial create and retry.
+      await setDoc(ref, item, { merge: true });
+      return item;
     } catch (error) {
       throw mapFirebaseError(error, 'Failed to create budget item.');
     }
@@ -127,10 +132,11 @@ export class FirestoreItemRepository implements ItemRepository {
     uid: string,
     itemId: string,
     partial: UpdateBudgetItemData,
+    updatedAt?: Date,
   ): Promise<void> {
     try {
       const updates: Record<string, unknown> = {
-        updatedAt: serverTimestamp(),
+        updatedAt: updatedAt ? Timestamp.fromDate(updatedAt) : Timestamp.now(),
       };
       if (partial.name !== undefined) updates.name = partial.name;
       if (partial.category !== undefined) updates.category = partial.category;
@@ -144,7 +150,10 @@ export class FirestoreItemRepository implements ItemRepository {
       if (partial.startMonth !== undefined) updates.startMonth = partial.startMonth;
       if (partial.endMonth !== undefined) updates.endMonth = partial.endMonth;
 
-      await updateDoc(doc(this.db, 'users', uid, 'items', itemId), updates);
+      // Omit createdAt so Firestore merge preserves the existing createdAt value.
+      await setDoc(doc(this.db, 'users', uid, 'items', itemId), updates, {
+        merge: true,
+      });
     } catch (error) {
       throw mapFirebaseError(error, 'Failed to update budget item.');
     }
@@ -173,16 +182,20 @@ export class FirestoreItemRepository implements ItemRepository {
   subscribeActiveInMonth(
     uid: string,
     monthKey: MonthKey,
-    cb: (items: BudgetItem[]) => void,
+    cb: (items: BudgetItem[], meta?: SnapshotMeta) => void,
     onError?: ErrorCallback,
   ): Unsubscribe {
     return onSnapshot(
       this.activeItemsQuery(uid, monthKey),
+      { includeMetadataChanges: true },
       (snapshot) => {
         const items = snapshot.docs
           .map((docSnap) => docSnap.data())
           .filter((item) => isItemActiveInMonth(item, monthKey));
-        cb(items);
+        cb(items, {
+          fromCache: snapshot.metadata.fromCache,
+          hasPendingWrites: snapshot.metadata.hasPendingWrites,
+        });
       },
       (error) => {
         onError?.(mapFirebaseError(error, 'Failed to subscribe to budget items.'));
@@ -195,8 +208,12 @@ export class FirestoreItemRepository implements ItemRepository {
     itemId: string,
     endMonth: MonthKey,
     fromMonthKey: MonthKey,
+    updatedAt?: Date,
   ): Promise<void> {
     try {
+      const itemRef = doc(this.db, 'users', uid, 'items', itemId);
+      const existingSnap = await getDoc(itemRef);
+
       const monthsSnap = await getDocs(collection(this.db, 'users', uid, 'months'));
       const monthKeys = new Set<MonthKey>([fromMonthKey]);
       for (const monthDoc of monthsSnap.docs) {
@@ -206,10 +223,12 @@ export class FirestoreItemRepository implements ItemRepository {
       }
 
       const batch = writeBatch(this.db);
-      batch.update(doc(this.db, 'users', uid, 'items', itemId), {
-        endMonth,
-        updatedAt: serverTimestamp(),
-      });
+      if (existingSnap.exists()) {
+        batch.update(itemRef, {
+          endMonth,
+          updatedAt: updatedAt ? Timestamp.fromDate(updatedAt) : Timestamp.now(),
+        });
+      }
       for (const mk of monthKeys) {
         batch.delete(doc(this.db, 'users', uid, 'months', mk, 'records', itemId));
       }

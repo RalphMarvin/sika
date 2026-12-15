@@ -1,3 +1,4 @@
+import { generateOpId, type LocalStore } from '../local/index.ts';
 import type {
   BudgetCategory,
   BudgetItem,
@@ -6,6 +7,7 @@ import type {
   MonthKey,
 } from '../models/index.ts';
 import type { MonthRepository } from '../repositories/index.ts';
+import type { SyncEngine } from '../sync/index.ts';
 import {
   assertNonEmptyId,
   assertPositiveMinorAmount,
@@ -40,9 +42,17 @@ export interface DomainCategorySlice {
 
 export class BudgetService {
   private readonly monthRepo: MonthRepository;
+  private readonly localStore?: LocalStore;
+  private readonly syncEngine?: Pick<SyncEngine, 'notifyEnqueued'>;
 
-  constructor(monthRepo: MonthRepository) {
+  constructor(
+    monthRepo: MonthRepository,
+    localStore?: LocalStore,
+    syncEngine?: Pick<SyncEngine, 'notifyEnqueued'>,
+  ) {
     this.monthRepo = monthRepo;
+    this.localStore = localStore;
+    this.syncEngine = syncEngine;
   }
 
   async createOrUpdateMonthBudget(
@@ -53,6 +63,39 @@ export class BudgetService {
     const validUid = assertNonEmptyId(uid, 'User ID');
     const validMonth = assertValidMonthKey(monthKey);
     const validAmount = assertPositiveMinorAmount(totalBudget, 'Budget amount');
+
+    if (this.localStore) {
+      const nowMs = Date.now();
+      const existing = this.localStore.getState(validUid).months[validMonth]?.budget;
+      const createdAtMs = existing ? existing.createdAt.getTime() : nowMs;
+      const budget: MonthBudget = {
+        monthKey: validMonth,
+        totalBudget: validAmount,
+        createdAt: new Date(createdAtMs),
+        updatedAt: new Date(nowMs),
+      };
+
+      await this.localStore.enqueueOp(validUid, {
+        opId: generateOpId(),
+        uid: validUid,
+        type: 'setMonthBudget',
+        path: `users/${validUid}/months/${validMonth}`,
+        entityId: validMonth,
+        monthKey: validMonth,
+        label: `Save ${validMonth} budget`,
+        payload: {
+          monthKey: validMonth,
+          totalBudget: validAmount,
+          createdAtMs,
+          updatedAtMs: nowMs,
+        },
+        createdAt: nowMs,
+        attempts: 0,
+      });
+
+      this.syncEngine?.notifyEnqueued(validUid);
+      return budget;
+    }
 
     return this.monthRepo.setBudget(validUid, validMonth, validAmount);
   }

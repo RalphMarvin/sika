@@ -1,6 +1,6 @@
 import * as Haptics from 'expo-haptics';
 import { router, useLocalSearchParams } from 'expo-router';
-import { ArrowLeft, Minus, Plus } from 'lucide-react-native';
+import { ArrowLeft, Check, Minus, Plus } from 'lucide-react-native';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Keyboard,
@@ -22,7 +22,12 @@ import { OfflineBanner } from '@/components/OfflineBanner';
 import { PillButton } from '@/components/PillButton';
 import { useToast } from '@/components/Toast';
 import { CURRENCY_SYMBOL } from '@/config';
-import { useBudgetActions, useMonthData, useSelectedMonth } from '@/hooks';
+import {
+  useBudgetActions,
+  useMonthData,
+  useSelectedMonth,
+  useSyncStatus,
+} from '@/hooks';
 import {
   applyKeypadInput,
   applyQuantityKeypadInput,
@@ -50,11 +55,15 @@ export default function ItemFormScreen() {
   const { monthKey } = useSelectedMonth();
   const { data } = useMonthData(monthKey);
   const { addItem, updateItem } = useBudgetActions();
+  const { isOffline } = useSyncStatus();
 
   const existing = useMemo(
     () => (editId ? data?.items.find((t) => t.id === editId) : undefined),
     [editId, data?.items],
   );
+
+  const nameInputRef = useRef<React.ComponentRef<typeof TextInput> | null>(null);
+  const addedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [name, setName] = useState(existing?.name ?? '');
   const [rawPrice, setRawPrice] = useState(
@@ -67,7 +76,7 @@ export default function ItemFormScreen() {
   );
   const [note, setNote] = useState(existing?.note ?? '');
   const [activeField, setActiveField] = useState<ActiveKeypadField>('price');
-  const [saving, setSaving] = useState(false);
+  const [addedBadge, setAddedBadge] = useState(false);
 
   // Hydrate form once if `existing` arrives asynchronously after mount.
   const hydratedRef = useRef(Boolean(existing));
@@ -83,22 +92,29 @@ export default function ItemFormScreen() {
     }
   }, [existing]);
 
+  useEffect(() => {
+    return () => {
+      if (addedTimerRef.current) {
+        clearTimeout(addedTimerRef.current);
+      }
+    };
+  }, []);
+
   const parsedUnitMinor = parseKeypadToMinor(rawPrice);
   const parsedQty = parseKeypadQuantity(rawQty);
   const effectiveQty = parsedQty > 0 ? parsedQty : 1;
   const totalMinor = multiplyMinor(parsedUnitMinor, effectiveQty);
+  // Never disable Save because of network state — only local validation.
   const canSave =
-    !saving && name.trim().length > 0 && parsedUnitMinor > 0 && parsedQty >= 1;
+    name.trim().length > 0 && parsedUnitMinor > 0 && parsedQty >= 1;
 
   const handleStepQuantity = (delta: number) => {
-    if (saving) return;
     Haptics.selectionAsync().catch(() => {});
     const next = normalizeQuantity(effectiveQty + delta);
     setRawQty(String(next));
   };
 
   const handleKeypadPress = (key: string) => {
-    if (saving) return;
     if (activeField === 'quantity') {
       setRawQty((prev) => applyQuantityKeypadInput(prev, key));
     } else if (activeField === 'price') {
@@ -106,37 +122,82 @@ export default function ItemFormScreen() {
     }
   };
 
+  const commitItem = async () => {
+    const trimmedName = name.trim();
+    if (existing) {
+      await updateItem(existing.id, {
+        name: trimmedName,
+        category,
+        budgetedAmount: totalMinor,
+        isEstimate,
+        note: note.trim() ? note.trim() : null,
+      });
+    } else {
+      await addItem(monthKey, {
+        name: trimmedName,
+        category,
+        budgetedAmount: totalMinor,
+        isEstimate,
+        note: note.trim() || undefined,
+      });
+    }
+    return trimmedName;
+  };
+
   const handleSave = async () => {
     if (!canSave) return;
-    setSaving(true);
     try {
-      if (existing) {
-        await updateItem(existing.id, {
-          name: name.trim(),
-          category,
-          budgetedAmount: totalMinor,
-          isEstimate,
-          note: note.trim() ? note.trim() : null,
-        });
-        showToast('Item updated.');
-      } else {
-        await addItem(monthKey, {
-          name: name.trim(),
-          category,
-          budgetedAmount: totalMinor,
-          isEstimate,
-          note: note.trim() || undefined,
-        });
-        showToast(`Added "${name.trim()}" from ${formatMonthName(monthKey)} onward.`);
-      }
+      const savedName = await commitItem();
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(
         () => {},
       );
+      if (isOffline) {
+        showToast("Saved on this device. Will sync when you're online.");
+      } else if (existing) {
+        showToast('Item updated.');
+      } else {
+        showToast(`Added "${savedName}" from ${formatMonthName(monthKey)} onward.`);
+      }
       router.back();
     } catch {
       // Error snackbar already triggered by useBudgetActions.
-    } finally {
-      setSaving(false);
+    }
+  };
+
+  const handleSaveAndAddAnother = async () => {
+    if (!canSave || editId) return;
+    try {
+      await commitItem();
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(
+        () => {},
+      );
+
+      // Clear name, price, qty, and note while keeping category & estimated toggle.
+      setName('');
+      setRawPrice('');
+      setRawQty('1');
+      setNote('');
+      setActiveField(null);
+
+      // Show a brief inline "Added" confirmation and refocus the name input with keyboard open.
+      setAddedBadge(true);
+      if (addedTimerRef.current) {
+        clearTimeout(addedTimerRef.current);
+      }
+      addedTimerRef.current = setTimeout(() => {
+        setAddedBadge(false);
+        addedTimerRef.current = null;
+      }, 1600);
+
+      if (isOffline) {
+        showToast("Saved on this device. Will sync when you're online.");
+      }
+
+      requestAnimationFrame(() => {
+        nameInputRef.current?.focus();
+      });
+    } catch {
+      // Error snackbar already triggered by useBudgetActions.
     }
   };
 
@@ -155,9 +216,7 @@ export default function ItemFormScreen() {
         <IconButton
           variant="white"
           accessibilityLabel="Close item form"
-          onPress={() => {
-            if (!saving) router.back();
-          }}
+          onPress={() => router.back()}
         >
           <ArrowLeft size={20} color={colors.ink} strokeWidth={2.2} />
         </IconButton>
@@ -166,7 +225,19 @@ export default function ItemFormScreen() {
           {editId ? 'Edit item' : 'Add item'}
         </Text>
 
-        <View style={styles.headerSpacer} />
+        {addedBadge ? (
+          <View
+            style={styles.addedPill}
+            accessible
+            accessibilityLiveRegion="polite"
+            accessibilityLabel="Item added"
+          >
+            <Check size={14} color={colors.ink} strokeWidth={2.6} />
+            <Text style={styles.addedPillText}>Added</Text>
+          </View>
+        ) : (
+          <View style={styles.headerSpacer} />
+        )}
       </View>
 
       <ScrollView
@@ -181,9 +252,9 @@ export default function ItemFormScreen() {
         <View style={styles.fieldGroup}>
           <Text style={styles.label}>Item name</Text>
           <TextInput
+            ref={nameInputRef}
             value={name}
             onChangeText={setName}
-            editable={!saving}
             onFocus={() => setActiveField(null)}
             placeholder="e.g. Rice 5kg, Data bundle"
             placeholderTextColor={colors.muted}
@@ -203,7 +274,6 @@ export default function ItemFormScreen() {
             <Text style={styles.label}>Unit price</Text>
             <Pressable
               onPress={() => {
-                if (saving) return;
                 Keyboard.dismiss();
                 setActiveField('price');
               }}
@@ -240,7 +310,7 @@ export default function ItemFormScreen() {
             >
               <Pressable
                 onPress={() => handleStepQuantity(-1)}
-                disabled={effectiveQty <= 1 || saving}
+                disabled={effectiveQty <= 1}
                 accessibilityRole="button"
                 accessibilityLabel="Decrease quantity"
                 android_ripple={{ color: alpha.ink10, borderless: true }}
@@ -255,7 +325,6 @@ export default function ItemFormScreen() {
 
               <Pressable
                 onPress={() => {
-                  if (saving) return;
                   Keyboard.dismiss();
                   setActiveField('quantity');
                 }}
@@ -279,7 +348,6 @@ export default function ItemFormScreen() {
 
               <Pressable
                 onPress={() => handleStepQuantity(1)}
-                disabled={saving}
                 accessibilityRole="button"
                 accessibilityLabel="Increase quantity"
                 android_ripple={{ color: alpha.ink10, borderless: true }}
@@ -325,7 +393,6 @@ export default function ItemFormScreen() {
           <Switch
             value={isEstimate}
             onValueChange={setIsEstimate}
-            disabled={saving}
             trackColor={{ false: alpha.ink16, true: colors.ink }}
             thumbColor={isEstimate ? colors.lime : colors.white}
             accessibilityLabel="Estimated price toggle"
@@ -342,7 +409,6 @@ export default function ItemFormScreen() {
               return (
                 <Pressable
                   key={cat}
-                  disabled={saving}
                   onPress={() => {
                     Haptics.selectionAsync().catch(() => {});
                     setCategory(cat);
@@ -369,7 +435,6 @@ export default function ItemFormScreen() {
           <TextInput
             value={note}
             onChangeText={setNote}
-            editable={!saving}
             onFocus={() => setActiveField(null)}
             placeholder="Brand, size, or store reminder"
             placeholderTextColor={colors.muted}
@@ -382,6 +447,14 @@ export default function ItemFormScreen() {
       </ScrollView>
 
       <View style={styles.footer}>
+        {!editId ? (
+          <PillButton
+            label="Save & add another"
+            variant="lime"
+            disabled={!canSave}
+            onPress={handleSaveAndAddAnother}
+          />
+        ) : null}
         <PillButton
           label={
             editId
@@ -389,7 +462,6 @@ export default function ItemFormScreen() {
               : `Save item (${formatMinorMoney(totalMinor)})`
           }
           variant="ink"
-          loading={saving}
           disabled={!canSave}
           onPress={handleSave}
         />
@@ -418,6 +490,20 @@ const styles = StyleSheet.create({
   },
   headerSpacer: {
     width: 48,
+  },
+  addedPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: colors.lime,
+    borderRadius: radii.pill,
+    paddingHorizontal: spacing.md,
+    paddingVertical: 6,
+  },
+  addedPillText: {
+    fontFamily: fontFamily.bold,
+    fontSize: 12,
+    color: colors.ink,
   },
   scroll: {
     flex: 1,
@@ -605,5 +691,6 @@ const styles = StyleSheet.create({
   footer: {
     paddingHorizontal: spacing.xl,
     paddingTop: spacing.sm,
+    gap: spacing.sm,
   },
 });

@@ -50,10 +50,15 @@ export function AuthProvider({ children, authService }: AuthProviderProps) {
 
   useEffect(() => {
     let lastUid: string | null = null;
+    const { syncEngine, localStore } = getServiceContainer();
     const unsubscribe = service.subscribeAuthState((nextUser) => {
       const nextUid = nextUser?.uid ?? null;
       if (nextUid !== lastUid) {
+        if (lastUid) {
+          localStore.unloadUserInMemory(lastUid);
+        }
         useSessionStateStore.getState().resetSessionState();
+        syncEngine.setActiveUser(nextUid);
         lastUid = nextUid;
       }
       setUser(nextUser);
@@ -129,11 +134,18 @@ export function AuthProvider({ children, authService }: AuthProviderProps) {
   );
 
   const signOut = useCallback(async () => {
+    const currentUid = user?.uid ?? null;
+    const { syncEngine, localStore } = getServiceContainer();
+    syncEngine.setActiveUser(null);
     await service.signOut();
+    if (currentUid) {
+      // Keep the user's persisted outbox on disk so unsynced changes sync on next sign-in.
+      localStore.unloadUserInMemory(currentUid);
+    }
     useSessionStateStore.getState().resetSessionState();
     setUser(null);
     setProfile(null);
-  }, [service]);
+  }, [service, user]);
 
   const sendPasswordReset = useCallback(
     async (email: string) => {
@@ -168,12 +180,18 @@ export function AuthProvider({ children, authService }: AuthProviderProps) {
 
   const deleteAccount = useCallback(
     async (currentPassword: string) => {
+      const currentUid = user?.uid ?? null;
+      const { syncEngine, localStore } = getServiceContainer();
+      syncEngine.setActiveUser(null);
       await service.deleteAccount(currentPassword);
+      if (currentUid) {
+        await localStore.clearUser(currentUid);
+      }
       useSessionStateStore.getState().resetSessionState();
       setUser(null);
       setProfile(null);
     },
-    [service],
+    [service, user],
   );
 
   const refreshUser = useCallback(async () => {

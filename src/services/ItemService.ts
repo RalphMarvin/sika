@@ -1,5 +1,10 @@
 import { AppError } from '../lib/errors.ts';
 import { compareMonthKeys, previousMonthKey } from '../lib/months.ts';
+import {
+  generateClientId,
+  generateOpId,
+  type LocalStore,
+} from '../local/index.ts';
 import type {
   BudgetCategory,
   BudgetItem,
@@ -7,6 +12,7 @@ import type {
   UpdateBudgetItemData,
 } from '../models/index.ts';
 import type { ItemRepository, RecordRepository } from '../repositories/index.ts';
+import type { SyncEngine } from '../sync/index.ts';
 import {
   assertNonEmptyId,
   assertPositiveMinorAmount,
@@ -37,14 +43,25 @@ export interface UpdateBudgetItemInput {
 export class ItemService {
   private readonly itemRepo: ItemRepository;
   private readonly recordRepo: RecordRepository;
+  private readonly localStore?: LocalStore;
+  private readonly syncEngine?: Pick<SyncEngine, 'notifyEnqueued'>;
 
-  constructor(itemRepo: ItemRepository, recordRepo: RecordRepository) {
+  constructor(
+    itemRepo: ItemRepository,
+    recordRepo: RecordRepository,
+    localStore?: LocalStore,
+    syncEngine?: Pick<SyncEngine, 'notifyEnqueued'>,
+  ) {
     this.itemRepo = itemRepo;
     this.recordRepo = recordRepo;
+    this.localStore = localStore;
+    this.syncEngine = syncEngine;
   }
 
   /**
    * Adds a new repeating budget item starting in `currentMonthKey` with `endMonth: null`.
+   * In local-first mode, commits to the durable local outbox and resolves immediately
+   * without waiting for Firestore server acknowledgment.
    */
   async addItem(
     uid: string,
@@ -60,6 +77,50 @@ export class ItemService {
       'Budgeted amount',
     );
     const validNote = normalizeOptionalNote(input.note);
+
+    if (this.localStore) {
+      const itemId = generateClientId();
+      const nowMs = Date.now();
+      const created: BudgetItem = {
+        id: itemId,
+        name: validName,
+        category: validCategory,
+        budgetedAmount: validAmount,
+        isEstimate: Boolean(input.isEstimate),
+        ...(validNote !== undefined ? { note: validNote } : {}),
+        startMonth: validMonth,
+        endMonth: null,
+        createdAt: new Date(nowMs),
+        updatedAt: new Date(nowMs),
+      };
+
+      await this.localStore.enqueueOp(validUid, {
+        opId: generateOpId(),
+        uid: validUid,
+        type: 'addItem',
+        path: `users/${validUid}/items/${itemId}`,
+        entityId: itemId,
+        monthKey: validMonth,
+        label: `Add "${validName}"`,
+        payload: {
+          itemId,
+          name: validName,
+          category: validCategory,
+          budgetedAmount: validAmount,
+          isEstimate: Boolean(input.isEstimate),
+          ...(validNote !== undefined ? { note: validNote } : {}),
+          startMonth: validMonth,
+          endMonth: null,
+          createdAtMs: nowMs,
+          updatedAtMs: nowMs,
+        },
+        createdAt: nowMs,
+        attempts: 0,
+      });
+
+      this.syncEngine?.notifyEnqueued(validUid);
+      return created;
+    }
 
     return this.itemRepo.create(validUid, {
       name: validName,
@@ -113,6 +174,33 @@ export class ItemService {
       throw new AppError('VALIDATION_ERROR', 'No item fields were provided to update.');
     }
 
+    if (this.localStore) {
+      const existing = this.localStore.findItem(validUid, validItemId);
+      if (!existing) {
+        throw new AppError('NOT_FOUND', 'Budget item could not be found.');
+      }
+
+      const nowMs = Date.now();
+      await this.localStore.enqueueOp(validUid, {
+        opId: generateOpId(),
+        uid: validUid,
+        type: 'updateItem',
+        path: `users/${validUid}/items/${validItemId}`,
+        entityId: validItemId,
+        label: `Update "${payload.name ?? existing.name}"`,
+        payload: {
+          itemId: validItemId,
+          updates: payload,
+          updatedAtMs: nowMs,
+        },
+        createdAt: nowMs,
+        attempts: 0,
+      });
+
+      this.syncEngine?.notifyEnqueued(validUid);
+      return;
+    }
+
     const existing = await this.itemRepo.get(validUid, validItemId);
     if (!existing) {
       throw new AppError('NOT_FOUND', 'Budget item could not be found.');
@@ -136,6 +224,39 @@ export class ItemService {
     const validUid = assertNonEmptyId(uid, 'User ID');
     const validItemId = assertNonEmptyId(itemId, 'Item ID');
     const validMonth = assertValidMonthKey(currentMonthKey);
+
+    if (this.localStore) {
+      const existing = this.localStore.findItem(validUid, validItemId, validMonth);
+      if (!existing) {
+        throw new AppError('NOT_FOUND', 'Budget item could not be found.');
+      }
+
+      const isHard = compareMonthKeys(existing.startMonth, validMonth) >= 0;
+      const endMonth = isHard ? undefined : previousMonthKey(validMonth);
+      const nowMs = Date.now();
+
+      await this.localStore.enqueueOp(validUid, {
+        opId: generateOpId(),
+        uid: validUid,
+        type: 'removeItem',
+        path: `users/${validUid}/items/${validItemId}`,
+        entityId: validItemId,
+        monthKey: validMonth,
+        label: `Delete "${existing.name}"`,
+        payload: {
+          itemId: validItemId,
+          currentMonthKey: validMonth,
+          mode: isHard ? 'hard' : 'soft',
+          ...(endMonth !== undefined ? { endMonth } : {}),
+          updatedAtMs: nowMs,
+        },
+        createdAt: nowMs,
+        attempts: 0,
+      });
+
+      this.syncEngine?.notifyEnqueued(validUid);
+      return;
+    }
 
     const existing = await this.itemRepo.get(validUid, validItemId);
     if (!existing) {
@@ -171,6 +292,38 @@ export class ItemService {
         ? assertPositiveMinorAmount(actualAmount, 'Actual amount')
         : undefined;
 
+    if (this.localStore) {
+      const item = this.localStore.findItem(validUid, validItemId, validMonth);
+      if (!item) {
+        throw new AppError('NOT_FOUND', 'Budget item could not be found.');
+      }
+
+      const resolvedAmount = validatedActual ?? item.budgetedAmount;
+      const nowMs = Date.now();
+      await this.localStore.enqueueOp(validUid, {
+        opId: generateOpId(),
+        uid: validUid,
+        type: 'setPurchased',
+        path: `users/${validUid}/months/${validMonth}/records/${validItemId}`,
+        entityId: validItemId,
+        monthKey: validMonth,
+        label: `Mark "${item.name}" bought`,
+        payload: {
+          itemId: validItemId,
+          monthKey: validMonth,
+          purchased: true,
+          actualAmount: resolvedAmount,
+          purchasedAtMs: nowMs,
+          updatedAtMs: nowMs,
+        },
+        createdAt: nowMs,
+        attempts: 0,
+      });
+
+      this.syncEngine?.notifyEnqueued(validUid);
+      return;
+    }
+
     const item = await this.itemRepo.get(validUid, validItemId);
     if (!item) {
       throw new AppError('NOT_FOUND', 'Budget item could not be found.');
@@ -188,6 +341,33 @@ export class ItemService {
     const validUid = assertNonEmptyId(uid, 'User ID');
     const validItemId = assertNonEmptyId(itemId, 'Item ID');
     const validMonth = assertValidMonthKey(monthKey);
+
+    if (this.localStore) {
+      const item = this.localStore.findItem(validUid, validItemId, validMonth);
+      const nowMs = Date.now();
+      await this.localStore.enqueueOp(validUid, {
+        opId: generateOpId(),
+        uid: validUid,
+        type: 'setPurchased',
+        path: `users/${validUid}/months/${validMonth}/records/${validItemId}`,
+        entityId: validItemId,
+        monthKey: validMonth,
+        label: item ? `Unmark "${item.name}"` : 'Unmark item',
+        payload: {
+          itemId: validItemId,
+          monthKey: validMonth,
+          purchased: false,
+          actualAmount: null,
+          purchasedAtMs: null,
+          updatedAtMs: nowMs,
+        },
+        createdAt: nowMs,
+        attempts: 0,
+      });
+
+      this.syncEngine?.notifyEnqueued(validUid);
+      return;
+    }
 
     await this.recordRepo.markUnpurchased(validUid, validMonth, validItemId);
   }

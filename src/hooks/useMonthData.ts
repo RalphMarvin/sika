@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 
 import { useAuth } from '@/contexts/AuthContext';
 import type { AppError } from '@/lib/errors';
@@ -7,35 +13,25 @@ import {
   buildMonthViewModel,
   type MonthDataViewModel,
 } from '@/lib/monthViewModel';
-import type { BudgetItem, ItemRecord, MonthBudget, MonthKey } from '@/models';
+import { applyPending, type UserLocalState } from '@/local';
+import type { MonthKey } from '@/models';
+import type { SnapshotMeta } from '@/repositories';
 import { getServiceContainer } from '@/services';
-import {
-  useSessionStateStore,
-  type OptimisticRecordOverride,
-} from '@/store/sessionStateStore';
 
-interface RawMonthSnapshot {
+interface ServerLoadFlags {
   key: string;
-  budget: MonthBudget | null;
   budgetLoaded: boolean;
-  items: BudgetItem[];
   itemsLoaded: boolean;
-  records: ItemRecord[];
   recordsLoaded: boolean;
-  previousMonthBudget: MonthBudget | null;
   error: AppError | null;
 }
 
-function createEmptySnapshot(key: string): RawMonthSnapshot {
+function createEmptyFlags(key: string): ServerLoadFlags {
   return {
     key,
-    budget: null,
     budgetLoaded: false,
-    items: [],
     itemsLoaded: false,
-    records: [],
     recordsLoaded: false,
-    previousMonthBudget: null,
     error: null,
   };
 }
@@ -48,46 +44,93 @@ export interface UseMonthDataResult {
 }
 
 /**
- * Subscribes in real time to the signed-in user's month budget, active items,
- * and month purchase records, merging them with optimistic overrides and
- * computing summary & category breakdown via BudgetService.
- *
- * Always unsubscribes on unmount or when user/month changes, and never leaks
- * data from a previous account.
+ * Local-first month data hook:
+ * - Hydrates the per-uid AsyncStorage read cache and outbox on mount so screens
+ *   render immediately even offline after an app restart.
+ * - Subscribes to the 3 scoped Firestore real-time streams (`includeMetadataChanges: true`),
+ *   persisting authoritative server snapshots into `LocalStore`.
+ * - Overlays pending (and un-discarded failed) outbox ops via `applyPending` and
+ *   feeds the merged data into the pure `BudgetService` summary & breakdown functions.
  */
 export function useMonthData(monthKey: MonthKey): UseMonthDataResult {
   const { user } = useAuth();
   const uid = user?.uid ?? null;
-  const optimisticRecords = useSessionStateStore((s) => s.optimisticRecords);
 
   const [retryNonce, setRetryNonce] = useState(0);
+
+  const subscribeLocal = useCallback(
+    (onStoreChange: () => void) => {
+      if (!uid) return () => {};
+      return getServiceContainer().localStore.subscribe((changedUid) => {
+        if (changedUid === uid) {
+          onStoreChange();
+        }
+      });
+    },
+    [uid],
+  );
+
+  const getLocalSnapshot = useCallback((): UserLocalState | null => {
+    if (!uid) return null;
+    return getServiceContainer().localStore.getState(uid);
+  }, [uid]);
+
+  const localState = useSyncExternalStore(
+    subscribeLocal,
+    getLocalSnapshot,
+    getLocalSnapshot,
+  );
+
+  const subscribeSync = useCallback((onStoreChange: () => void) => {
+    return getServiceContainer().syncEngine.subscribe(onStoreChange);
+  }, []);
+
+  const getOnlineSnapshot = useCallback(
+    () => getServiceContainer().syncEngine.getStatus().isOnline,
+    [],
+  );
+
+  const isOnline = useSyncExternalStore(
+    subscribeSync,
+    getOnlineSnapshot,
+    getOnlineSnapshot,
+  );
+
   const subscriptionKey = uid ? `${uid}:${monthKey}:${retryNonce}` : 'signed-out';
 
-  const [snapshot, setSnapshot] = useState<RawMonthSnapshot>(() =>
-    createEmptySnapshot(subscriptionKey),
+  const [flags, setFlags] = useState<ServerLoadFlags>(() =>
+    createEmptyFlags(subscriptionKey),
   );
 
   const retry = useCallback(() => {
     setRetryNonce((n) => n + 1);
   }, []);
 
-  // Subscribe to the 3 real-time Firestore streams for (uid, monthKey).
-  // No synchronous setState needed here: `isCurrentSnapshot` compares
-  // `snapshot.key === subscriptionKey`, so changing uid/monthKey immediately
-  // yields `loading: true` and `data: null` without stale data flashing.
+  // Hydrate durable local store for the signed-in user on mount / uid change.
   useEffect(() => {
-    if (!uid) {
-      return;
-    }
+    if (!uid) return;
+    const { localStore } = getServiceContainer();
+    localStore.hydrate(uid).catch(() => {});
+  }, [uid]);
+
+  // Subscribe to the 3 real-time Firestore streams for (uid, monthKey).
+  useEffect(() => {
+    if (!uid) return;
 
     const activeKey = `${uid}:${monthKey}:${retryNonce}`;
-    const { repositories } = getServiceContainer();
+    const { repositories, localStore, syncEngine } = getServiceContainer();
     let active = true;
+
+    const handleMeta = (meta?: SnapshotMeta) => {
+      if (meta && !meta.fromCache) {
+        syncEngine.notifyServerReachable();
+      }
+    };
 
     const handleError = (err: AppError) => {
       if (!active) return;
-      setSnapshot((prev) => {
-        const base = prev.key === activeKey ? prev : createEmptySnapshot(activeKey);
+      setFlags((prev) => {
+        const base = prev.key === activeKey ? prev : createEmptyFlags(activeKey);
         return { ...base, error: err };
       });
     };
@@ -95,18 +138,25 @@ export function useMonthData(monthKey: MonthKey): UseMonthDataResult {
     const unsubBudget = repositories.month.subscribeBudget(
       uid,
       monthKey,
-      (budget) => {
+      (budget, meta) => {
         if (!active) return;
-        setSnapshot((prev) => {
-          const base = prev.key === activeKey ? prev : createEmptySnapshot(activeKey);
-          return {
-            ...base,
+        handleMeta(meta);
+
+        // Only overwrite the durable read cache with authoritative server snapshots
+        // so an empty cold-start in-memory cache while offline never wipes cached data.
+        if (!meta?.fromCache) {
+          const prevMonthCache = localStore.getState(uid).months[monthKey];
+          void localStore.setMonthCache(uid, monthKey, {
             budget,
-            budgetLoaded: true,
-            error: null,
-            // Clear previousMonthBudget once this month has its own budget.
-            previousMonthBudget: budget ? null : base.previousMonthBudget,
-          };
+            previousMonthBudget: budget
+              ? null
+              : (prevMonthCache?.previousMonthBudget ?? null),
+          });
+        }
+
+        setFlags((prev) => {
+          const base = prev.key === activeKey ? prev : createEmptyFlags(activeKey);
+          return { ...base, budgetLoaded: true, error: null };
         });
       },
       handleError,
@@ -115,11 +165,17 @@ export function useMonthData(monthKey: MonthKey): UseMonthDataResult {
     const unsubItems = repositories.item.subscribeActiveInMonth(
       uid,
       monthKey,
-      (items) => {
+      (items, meta) => {
         if (!active) return;
-        setSnapshot((prev) => {
-          const base = prev.key === activeKey ? prev : createEmptySnapshot(activeKey);
-          return { ...base, items, itemsLoaded: true, error: null };
+        handleMeta(meta);
+
+        if (!meta?.fromCache) {
+          void localStore.setMonthCache(uid, monthKey, { items });
+        }
+
+        setFlags((prev) => {
+          const base = prev.key === activeKey ? prev : createEmptyFlags(activeKey);
+          return { ...base, itemsLoaded: true, error: null };
         });
       },
       handleError,
@@ -128,11 +184,17 @@ export function useMonthData(monthKey: MonthKey): UseMonthDataResult {
     const unsubRecords = repositories.record.subscribeForMonth(
       uid,
       monthKey,
-      (records) => {
+      (records, meta) => {
         if (!active) return;
-        setSnapshot((prev) => {
-          const base = prev.key === activeKey ? prev : createEmptySnapshot(activeKey);
-          return { ...base, records, recordsLoaded: true, error: null };
+        handleMeta(meta);
+
+        if (!meta?.fromCache) {
+          void localStore.setMonthCache(uid, monthKey, { records });
+        }
+
+        setFlags((prev) => {
+          const base = prev.key === activeKey ? prev : createEmptyFlags(activeKey);
+          return { ...base, recordsLoaded: true, error: null };
         });
       },
       handleError,
@@ -146,28 +208,44 @@ export function useMonthData(monthKey: MonthKey): UseMonthDataResult {
     };
   }, [uid, monthKey, retryNonce]);
 
-  // Month rollover lookup: only when the current month has no budget document,
-  // read the previous month's budget (1 doc read, never auto-writes).
+  const cachedMonth = localState?.months[monthKey];
+  const hasCachedMonth = Boolean(cachedMonth && cachedMonth.updatedAt > 0);
+  const isCurrentFlags = flags.key === subscriptionKey;
+  const serverAllLoaded =
+    isCurrentFlags &&
+    flags.budgetLoaded &&
+    flags.itemsLoaded &&
+    flags.recordsLoaded;
+
+  const canRender =
+    Boolean(uid) &&
+    Boolean(localState?.hydrated) &&
+    (hasCachedMonth ||
+      !isOnline ||
+      serverAllLoaded ||
+      (localState?.outbox.length ?? 0) > 0 ||
+      (localState?.failed.length ?? 0) > 0);
+
+  // Month rollover lookup: only when online and current month has no budget doc yet.
   const needsPrevBudget =
     Boolean(uid) &&
-    snapshot.key === subscriptionKey &&
-    snapshot.budgetLoaded &&
-    snapshot.budget === null;
+    isOnline &&
+    serverAllLoaded &&
+    (cachedMonth?.budget ?? null) === null;
 
   useEffect(() => {
     if (!uid || !needsPrevBudget) return;
 
     let cancelled = false;
     const prevKey = previousMonthKey(monthKey);
-    const { repositories } = getServiceContainer();
+    const { repositories, localStore } = getServiceContainer();
 
     repositories.month
       .getBudget(uid, prevKey)
       .then((prevBudget) => {
         if (cancelled) return;
-        setSnapshot((prev) => {
-          if (prev.key !== subscriptionKey) return prev;
-          return { ...prev, previousMonthBudget: prevBudget };
+        void localStore.setMonthCache(uid, monthKey, {
+          previousMonthBudget: prevBudget,
         });
       })
       .catch(() => {
@@ -177,51 +255,45 @@ export function useMonthData(monthKey: MonthKey): UseMonthDataResult {
     return () => {
       cancelled = true;
     };
-  }, [uid, monthKey, needsPrevBudget, subscriptionKey]);
+  }, [uid, monthKey, needsPrevBudget]);
 
-  const monthOptimisticOverrides = useMemo(() => {
-    if (!uid) return {};
-    const prefix = `${uid}:${monthKey}:`;
-    const filtered: Record<string, OptimisticRecordOverride> = {};
-    for (const [k, value] of Object.entries(optimisticRecords)) {
-      if (k.startsWith(prefix)) {
-        filtered[k.slice(prefix.length)] = value;
-      }
-    }
-    return filtered;
-  }, [uid, monthKey, optimisticRecords]);
-
-  const isCurrentSnapshot = snapshot.key === subscriptionKey;
-  const allLoaded =
-    isCurrentSnapshot &&
-    snapshot.budgetLoaded &&
-    snapshot.itemsLoaded &&
-    snapshot.recordsLoaded;
-  const error = isCurrentSnapshot ? snapshot.error : null;
-  const loading = Boolean(uid) && !allLoaded && error === null;
+  const rawError = isCurrentFlags ? flags.error : null;
+  // Never replace usable local/offline data with a blocking error card.
+  const error =
+    rawError && !canRender && isOnline && rawError.code !== 'NETWORK_ERROR'
+      ? rawError
+      : null;
+  const loading = Boolean(uid) && !canRender && error === null;
 
   const data = useMemo<MonthDataViewModel | null>(() => {
-    if (!uid || !allLoaded) return null;
+    if (!uid || !localState || !canRender) return null;
     const { services } = getServiceContainer();
+
+    const serverState = cachedMonth ?? {
+      budget: null,
+      previousMonthBudget: null,
+      items: [],
+      records: [],
+    };
+
+    const merged = applyPending({
+      monthKey,
+      serverState,
+      pendingOps: localState.outbox,
+      failedOps: localState.failed,
+    });
+
     return buildMonthViewModel({
       monthKey,
-      budget: snapshot.budget,
-      previousMonthBudget: snapshot.previousMonthBudget,
-      items: snapshot.items,
-      records: snapshot.records,
-      optimisticOverrides: monthOptimisticOverrides,
+      budget: merged.budget,
+      previousMonthBudget: merged.previousMonthBudget,
+      items: merged.items,
+      records: merged.records,
+      itemSyncStatus: merged.itemSyncStatus,
+      budgetSyncStatus: merged.budgetSyncStatus,
       budgetService: services.budget,
     });
-  }, [
-    uid,
-    allLoaded,
-    monthKey,
-    snapshot.budget,
-    snapshot.previousMonthBudget,
-    snapshot.items,
-    snapshot.records,
-    monthOptimisticOverrides,
-  ]);
+  }, [uid, localState, canRender, cachedMonth, monthKey]);
 
   return { data, loading, error, retry };
 }

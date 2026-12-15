@@ -1,3 +1,4 @@
+import type { SyncBadgeStatus } from '../local/types.ts';
 import type {
   BudgetCategory,
   BudgetItem,
@@ -30,6 +31,8 @@ export interface MonthItemViewModel {
   purchasedAt: Date | null;
   /** True while an optimistic purchase toggle write is in flight. */
   isPending: boolean;
+  /** Background sync state for this item ('synced', 'pending', or 'failed'). */
+  syncStatus: SyncBadgeStatus;
 }
 
 export interface MonthDataViewModel {
@@ -41,6 +44,7 @@ export interface MonthDataViewModel {
   recentPurchased: MonthItemViewModel[];
   summary: DomainMonthSummary;
   categoryBreakdown: DomainCategorySlice[];
+  budgetSyncStatus: SyncBadgeStatus;
 }
 
 export interface BuildMonthViewModelParams {
@@ -50,6 +54,8 @@ export interface BuildMonthViewModelParams {
   items: readonly BudgetItem[];
   records: readonly ItemRecord[];
   optimisticOverrides?: Readonly<Record<string, OptimisticRecordOverride>>;
+  itemSyncStatus?: Readonly<Record<string, Exclude<SyncBadgeStatus, 'synced'>>>;
+  budgetSyncStatus?: SyncBadgeStatus;
   budgetService: Pick<BudgetService, 'getMonthSummary' | 'categoryBreakdown'>;
 }
 
@@ -64,6 +70,8 @@ export function buildMonthViewModel({
   items,
   records,
   optimisticOverrides = {},
+  itemSyncStatus = {},
+  budgetSyncStatus = 'synced',
   budgetService,
 }: BuildMonthViewModelParams): MonthDataViewModel {
   const recordByItemId = new Map<string, ItemRecord>();
@@ -119,6 +127,7 @@ export function buildMonthViewModel({
         : item.budgetedAmount,
       purchasedAt,
       isPending: Boolean(optimistic),
+      syncStatus: itemSyncStatus[item.id] ?? 'synced',
     });
   }
 
@@ -142,5 +151,6 @@ export function buildMonthViewModel({
     recentPurchased: purchasedItems.slice(0, 5),
     summary,
     categoryBreakdown,
+    budgetSyncStatus,
   };
 }

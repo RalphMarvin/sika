@@ -12,7 +12,7 @@ import { OfflineBanner } from '@/components/OfflineBanner';
 import { PillButton } from '@/components/PillButton';
 import { useToast } from '@/components/Toast';
 import { CURRENCY_SYMBOL } from '@/config';
-import { useBudgetActions, useMonthData, useSelectedMonth } from '@/hooks';
+import { useBudgetActions, useMonthData, useSelectedMonth, useSyncStatus } from '@/hooks';
 import { applyKeypadInput } from '@/lib/budget';
 import {
   formatMinorMoney,
@@ -27,10 +27,10 @@ export default function CreateBudgetScreen() {
   const { showToast } = useToast();
   const { monthKey: selectedMonth, set: setSelectedMonth } = useSelectedMonth();
   const { saveBudget } = useBudgetActions();
+  const { isOffline } = useSyncStatus();
 
   const [targetMonth, setTargetMonth] = useState(selectedMonth);
   const [rawAmount, setRawAmount] = useState('');
-  const [saving, setSaving] = useState(false);
 
   // Track which month's initial budget value has already been pre-filled
   // so live updates never overwrite what the user is actively typing.
@@ -50,7 +50,6 @@ export default function CreateBudgetScreen() {
   }, [targetMonth, data, loading]);
 
   const handleShiftMonth = (delta: number) => {
-    if (saving) return;
     const nextMonth = shiftMonthKey(targetMonth, delta);
     prefilledMonthRef.current = null;
     userEditedRef.current = false;
@@ -62,8 +61,7 @@ export default function CreateBudgetScreen() {
   const parsedMinor = parseKeypadToMinor(rawAmount);
 
   const handleSave = async () => {
-    if (parsedMinor <= 0 || saving) return;
-    setSaving(true);
+    if (parsedMinor <= 0) return;
     try {
       await saveBudget(targetMonth, parsedMinor);
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(
@@ -71,18 +69,18 @@ export default function CreateBudgetScreen() {
       );
       setSelectedMonth(targetMonth);
       showToast(
-        `${formatMonthName(targetMonth)} budget saved (${formatMinorMoney(parsedMinor)}).`,
+        isOffline
+          ? "Saved on this device. Will sync when you're online."
+          : `${formatMonthName(targetMonth)} budget saved (${formatMinorMoney(parsedMinor)}).`,
       );
       router.back();
     } catch {
       // Error snackbar already triggered by useBudgetActions.
-    } finally {
-      setSaving(false);
     }
   };
 
   const handleMatchPlanned = () => {
-    if (plannedMinor <= 0 || saving) return;
+    if (plannedMinor <= 0) return;
     Haptics.selectionAsync().catch(() => {});
     userEditedRef.current = true;
     setRawAmount(minorToKeypadString(plannedMinor));
@@ -103,9 +101,7 @@ export default function CreateBudgetScreen() {
         <IconButton
           variant="white"
           accessibilityLabel="Go back"
-          onPress={() => {
-            if (!saving) router.back();
-          }}
+          onPress={() => router.back()}
         >
           <ArrowLeft size={20} color={colors.ink} strokeWidth={2.2} />
         </IconButton>
@@ -156,7 +152,7 @@ export default function CreateBudgetScreen() {
         {/* Planned items hint pill */}
         <Pressable
           onPress={handleMatchPlanned}
-          disabled={loading || plannedMinor <= 0 || saving}
+          disabled={loading || plannedMinor <= 0}
           accessibilityRole="button"
           accessibilityLabel={`Planned items total is ${formatMinorMoney(plannedMinor)}. Tap to fill this amount.`}
           android_ripple={{ color: alpha.ink10 }}
@@ -174,7 +170,6 @@ export default function CreateBudgetScreen() {
       <View style={styles.bottomSection}>
         <Keypad
           onKeyPress={(key) => {
-            if (saving) return;
             userEditedRef.current = true;
             setRawAmount((prev) => applyKeypadInput(prev, key));
           }}
@@ -183,8 +178,7 @@ export default function CreateBudgetScreen() {
         <PillButton
           label="Save budget"
           variant="ink"
-          loading={saving}
-          disabled={parsedMinor <= 0 || saving}
+          disabled={parsedMinor <= 0}
           onPress={handleSave}
           style={styles.saveBtn}
         />

@@ -29,6 +29,8 @@ export interface BudgetItem {
 }
 
 export interface CreateBudgetItemData {
+  /** Optional client-generated document ID for idempotent offline-first writes. */
+  id?: string;
   name: string;
   category: BudgetCategory;
   budgetedAmount: number;
@@ -36,6 +38,9 @@ export interface CreateBudgetItemData {
   note?: string;
   startMonth: MonthKey;
   endMonth: MonthKey | null;
+  /** Optional client-supplied timestamps for deterministic offline ordering and idempotent replay. */
+  createdAt?: Date;
+  updatedAt?: Date;
 }
 
 export interface UpdateBudgetItemData {

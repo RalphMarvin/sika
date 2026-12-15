@@ -33,6 +33,7 @@ import { OfflineBanner } from '@/components/OfflineBanner';
 import { PillButton } from '@/components/PillButton';
 import { RolloverBanner } from '@/components/RolloverBanner';
 import { HomeSkeleton } from '@/components/Skeletons';
+import { FailedSyncBanner, SyncStatusChip } from '@/components/SyncStatusChip';
 import { useToast } from '@/components/Toast';
 import { useAuth } from '@/contexts/AuthContext';
 import { useBudgetActions, useMonthData, useSelectedMonth } from '@/hooks';
@@ -122,6 +123,8 @@ export default function HomeScreen() {
         </View>
 
         <View style={styles.topActions}>
+          <SyncStatusChip />
+
           <IconButton
             variant="white"
             accessibilityLabel="Search budget items"
@@ -141,6 +144,7 @@ export default function HomeScreen() {
       </View>
 
       <OfflineBanner />
+      <FailedSyncBanner />
 
       {showNotice && data ? (
         <View style={styles.noticeBanner}>
@@ -420,6 +424,7 @@ const styles = StyleSheet.create({
   },
   topActions: {
     flexDirection: 'row',
+    alignItems: 'center',
     gap: spacing.sm,
   },
   noticeBanner: {

@@ -2,18 +2,23 @@ import { WifiOff } from 'lucide-react-native';
 import React from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 
-import { useNetworkStatus } from '@/hooks/useNetworkStatus';
+import { useSyncStatus } from '@/hooks/useSyncStatus';
 import { alpha, colors, fontFamily, radii, spacing } from '@/theme';
 
 export function OfflineBanner() {
-  const { isOffline } = useNetworkStatus();
+  const { isOffline } = useSyncStatus();
   if (!isOffline) return null;
 
   return (
-    <View style={styles.banner} accessibilityRole="alert" accessibilityLiveRegion="polite">
+    <View
+      style={styles.banner}
+      accessibilityRole="alert"
+      accessibilityLiveRegion="polite"
+      accessibilityLabel="You're offline. Changes are saved on this device and will sync when you're back online."
+    >
       <WifiOff size={16} color={colors.white} strokeWidth={2.2} />
       <Text style={styles.text}>
-        You’re offline. Showing last loaded data — some writes need a connection.
+        You’re offline. Changes are saved on this device and will sync when you’re back online.
       </Text>
     </View>
   );

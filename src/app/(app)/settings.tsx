@@ -9,6 +9,7 @@ import {
   KeyRound,
   LogOut,
   Mail,
+  RefreshCw,
   Trash2,
   X,
 } from 'lucide-react-native';
@@ -30,10 +31,12 @@ import {
   type AuthTextInputRef,
 } from '@/components/AuthTextField';
 import { IconButton } from '@/components/IconButton';
+import { OfflineBanner } from '@/components/OfflineBanner';
 import { PillButton } from '@/components/PillButton';
 import { useToast } from '@/components/Toast';
 import { useAuth } from '@/contexts/AuthContext';
 import { seedSampleDataForUser } from '@/dev/seedSampleData';
+import { useSyncStatus } from '@/hooks';
 import {
   getAuthErrorMessage,
   isRequiresRecentLoginError,
@@ -132,6 +135,14 @@ export default function SettingsScreen() {
     deleteAccount,
   } = useAuth();
   const { showToast } = useToast();
+  const {
+    pendingCount,
+    failedCount,
+    failedOps,
+    retryFailedOp,
+    discardFailedOp,
+  } = useSyncStatus();
+  const unsyncedCount = pendingCount + failedCount;
 
   const currentName = profile?.name ?? user?.displayName ?? '';
   const currentEmail = user?.email ?? profile?.email ?? '';
@@ -438,6 +449,66 @@ export default function SettingsScreen() {
           <Text style={styles.headerTitle}>Settings</Text>
           <View style={styles.headerSpacer} />
         </View>
+
+        <OfflineBanner />
+
+        {failedOps.length > 0 ? (
+          <View style={styles.section}>
+            <Text style={[styles.sectionLabel, styles.dangerSectionLabel]}>
+              Sync issues ({failedOps.length})
+            </Text>
+            <View style={styles.card}>
+              {failedOps.map((op, index) => (
+                <React.Fragment key={op.opId}>
+                  {index > 0 ? <View style={styles.divider} /> : null}
+                  <View style={styles.failedOpRow}>
+                    <View style={styles.rowText}>
+                      <Text style={styles.rowTitle} numberOfLines={1}>
+                        {op.label ?? op.type}
+                      </Text>
+                      <Text style={styles.failedOpError} numberOfLines={2}>
+                        {op.lastError ?? 'Could not be saved to the server.'}
+                      </Text>
+                    </View>
+                    <View style={styles.failedOpActions}>
+                      <Pressable
+                        onPress={() => {
+                          void retryFailedOp(op.opId);
+                        }}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Retry ${op.label ?? op.type}`}
+                        android_ripple={{ color: alpha.ink10 }}
+                        style={({ pressed }) => [
+                          styles.syncSmallBtn,
+                          styles.syncRetryBtn,
+                          pressed && styles.pressed,
+                        ]}
+                      >
+                        <RefreshCw size={13} color={colors.white} strokeWidth={2.3} />
+                        <Text style={styles.syncRetryText}>Retry</Text>
+                      </Pressable>
+                      <Pressable
+                        onPress={() => {
+                          void discardFailedOp(op.opId);
+                        }}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Discard ${op.label ?? op.type}`}
+                        android_ripple={{ color: alpha.danger18 }}
+                        style={({ pressed }) => [
+                          styles.syncSmallBtn,
+                          styles.syncDiscardBtn,
+                          pressed && styles.pressed,
+                        ]}
+                      >
+                        <Text style={styles.syncDiscardText}>Discard</Text>
+                      </Pressable>
+                    </View>
+                  </View>
+                </React.Fragment>
+              ))}
+            </View>
+          </View>
+        ) : null}
 
         {/* User profile summary card */}
         <View style={styles.profileCard}>
@@ -807,13 +878,24 @@ export default function SettingsScreen() {
         disabled={signingOut}
       >
         <View style={styles.sheetForm}>
-          <Text style={styles.sheetHelp}>
-            Are you sure you want to sign out of Sika on this device? Your
-            budgets stay safely synced in your account.
-          </Text>
+          {unsyncedCount > 0 ? (
+            <View style={styles.warningBox} accessibilityRole="alert">
+              <AlertTriangle size={20} color={colors.danger} strokeWidth={2.2} />
+              <Text style={styles.warningBoxText}>
+                {unsyncedCount}{' '}
+                {unsyncedCount === 1 ? "change hasn't" : "changes haven't"} synced
+                yet. They’ll stay on this device and sync next time you sign in.
+              </Text>
+            </View>
+          ) : (
+            <Text style={styles.sheetHelp}>
+              Are you sure you want to sign out of Sika on this device? Your
+              budgets stay safely synced in your account.
+            </Text>
+          )}
           <View style={styles.sheetBtnStack}>
             <PillButton
-              label="Sign out"
+              label={unsyncedCount > 0 ? 'Sign out anyway' : 'Sign out'}
               variant="ink"
               loading={signingOut}
               disabled={signingOut}
@@ -1087,6 +1169,45 @@ const styles = StyleSheet.create({
   },
   pressed: {
     opacity: 0.78,
+  },
+  failedOpRow: {
+    padding: spacing.lg,
+    gap: spacing.sm,
+  },
+  failedOpError: {
+    fontFamily: fontFamily.medium,
+    fontSize: 12,
+    color: colors.danger,
+    lineHeight: 16,
+  },
+  failedOpActions: {
+    flexDirection: 'row',
+    gap: spacing.sm,
+  },
+  syncSmallBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+    minHeight: 34,
+    paddingHorizontal: spacing.md,
+    borderRadius: radii.pill,
+  },
+  syncRetryBtn: {
+    backgroundColor: colors.ink,
+  },
+  syncRetryText: {
+    fontFamily: fontFamily.semibold,
+    fontSize: 12,
+    color: colors.white,
+  },
+  syncDiscardBtn: {
+    backgroundColor: alpha.danger18,
+  },
+  syncDiscardText: {
+    fontFamily: fontFamily.semibold,
+    fontSize: 12,
+    color: colors.danger,
   },
   sheetBackdrop: {
     flex: 1,

@@ -1,0 +1,16 @@
+export {
+  classifySyncError,
+  computeBackoffMs,
+  createRuntimeAppStateAdapter,
+  createRuntimeNetInfoAdapter,
+  isNetInfoOnline,
+  SyncEngine,
+  type AppStateAdapter,
+  type NetInfoAdapter,
+  type NetInfoStateLike,
+  type SyncEngineOptions,
+  type SyncErrorKind,
+  type SyncRepositories,
+  type SyncStatus,
+  type SyncStatusListener,
+} from './SyncEngine.ts';
