@@ -75,7 +75,9 @@ export default function ItemFormScreen() {
     existing?.category ?? 'food',
   );
   const [note, setNote] = useState(existing?.note ?? '');
-  const [activeField, setActiveField] = useState<ActiveKeypadField>('price');
+  const [activeField, setActiveField] = useState<ActiveKeypadField>(
+    editId ? 'price' : null,
+  );
   const [addedBadge, setAddedBadge] = useState(false);
 
   // Hydrate form once if `existing` arrives asynchronously after mount.
@@ -253,6 +255,7 @@ export default function ItemFormScreen() {
           <Text style={styles.label}>Item name</Text>
           <TextInput
             ref={nameInputRef}
+            autoFocus={!editId}
             value={name}
             onChangeText={setName}
             onFocus={() => setActiveField(null)}
