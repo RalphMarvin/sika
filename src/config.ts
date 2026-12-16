@@ -1,4 +1,4 @@
-export const CURRENCY_SYMBOL = '$';
+export const CURRENCY_SYMBOL = 'GHC ';
 
 export const DEFAULT_MONTH_KEY = '2026-12';
 

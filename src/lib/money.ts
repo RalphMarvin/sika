@@ -70,7 +70,7 @@ export function splitMinorMoney(
 }
 
 /**
- * Formats integer minor units as a localized currency string (e.g. 123456 -> "$1,234.56").
+ * Formats integer minor units as a currency string (e.g. 123456 -> "GHC 1,234.56").
  */
 export function formatMinorMoney(
   minor: number,

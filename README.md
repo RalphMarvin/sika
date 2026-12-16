@@ -55,7 +55,7 @@ Screens and components never import Firebase directly. Every read and write flow
 
 ## Data model
 
-All money values are stored in **integer minor units** (e.g. cents/pesewas: `$45.50` -> `4550`) and converted only at the UI input/display boundary (`src/lib/money.ts`).
+All money values are stored in **integer minor units** (e.g. pesewas: `GHC 45.50` -> `4550`) and converted only at the UI input/display boundary (`src/lib/money.ts`).
 
 ```text
 users/{uid}                                       -> UserProfile
@@ -168,7 +168,7 @@ Copy `.env.example` to `.env` (gitignored) and populate your Firebase web app co
 - `EXPO_PUBLIC_FIREBASE_MESSAGING_SENDER_ID`
 - `EXPO_PUBLIC_FIREBASE_APP_ID`
 
-To change the currency symbol (e.g. from `$` to `GH₵`), update `CURRENCY_SYMBOL` in `src/config.ts`.
+To change the currency prefix, update `CURRENCY_SYMBOL` in `src/config.ts`.
 
 ---
 

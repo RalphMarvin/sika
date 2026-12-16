@@ -13,6 +13,8 @@ import Animated, { FadeInDown, FadeInUp } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { PillButton } from '@/components/PillButton';
+import { CURRENCY_SYMBOL } from '@/config';
+import { formatMinorMoney } from '@/lib/money';
 import { alpha, colors, fontFamily, radii, spacing, typography } from '@/theme';
 
 export default function LandingScreen() {
@@ -86,7 +88,7 @@ export default function LandingScreen() {
           </View>
 
           <View style={styles.miniAmountRow}>
-            <Text style={styles.miniCurrency}>$</Text>
+            <Text style={styles.miniCurrency}>{CURRENCY_SYMBOL}</Text>
             <Text style={styles.miniAmount}>1,250</Text>
             <Text style={styles.miniDecimals}>.00</Text>
           </View>
@@ -96,9 +98,9 @@ export default function LandingScreen() {
           </View>
 
           <View style={styles.miniFooterRow}>
-            <Text style={styles.miniMeta}>Used $475.00</Text>
+            <Text style={styles.miniMeta}>Used {formatMinorMoney(47500)}</Text>
             <Text style={[styles.miniMeta, styles.miniMetaLeft]}>
-              Left $775.00
+              Left {formatMinorMoney(77500)}
             </Text>
           </View>
         </View>
