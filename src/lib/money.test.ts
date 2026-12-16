@@ -37,8 +37,8 @@ describe('money helpers', () => {
   });
 
   it('formats integer minor units with thousands separators and exact decimals', () => {
-    assert.equal(formatMinorMoney(123456), 'GHC 1,234.56');
-    assert.equal(formatMinorMoney(-450000), '-GHC 4,500.00');
+    assert.equal(formatMinorMoney(123456), '₵1,234.56');
+    assert.equal(formatMinorMoney(-450000), '-₵4,500.00');
     assert.equal(formatMinorMoney(0, '$'), '$0.00');
     assert.equal(formatMinorMoney(5, '$'), '$0.05');
     assert.equal(formatMinorMoney(123456, '$'), '$1,234.56');

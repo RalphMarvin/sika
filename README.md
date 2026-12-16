@@ -55,7 +55,7 @@ Screens and components never import Firebase directly. Every read and write flow
 
 ## Data model
 
-All money values are stored in **integer minor units** (e.g. pesewas: `GHC 45.50` -> `4550`) and converted only at the UI input/display boundary (`src/lib/money.ts`).
+All money values are stored in **integer minor units** (e.g. pesewas: `₵45.50` -> `4550`) and converted only at the UI input/display boundary (`src/lib/money.ts`).
 
 ```text
 users/{uid}                                       -> UserProfile
