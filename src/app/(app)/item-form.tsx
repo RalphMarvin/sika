@@ -22,6 +22,7 @@ import { OfflineBanner } from '@/components/OfflineBanner';
 import { PillButton } from '@/components/PillButton';
 import { useToast } from '@/components/Toast';
 import { CURRENCY_SYMBOL } from '@/config';
+import { useAuth } from '@/contexts/AuthContext';
 import {
   useBudgetActions,
   useMonthData,
@@ -34,6 +35,7 @@ import {
   normalizeQuantity,
   parseKeypadQuantity,
 } from '@/lib/budget';
+import { AppError } from '@/lib/errors';
 import {
   formatMinorMoney,
   minorToKeypadString,
@@ -42,6 +44,7 @@ import {
 } from '@/lib/money';
 import { formatMonthName } from '@/lib/months';
 import { BUDGET_CATEGORIES, type BudgetCategory } from '@/models';
+import { getServiceContainer } from '@/services';
 import { alpha, colors, fontFamily, radii, spacing } from '@/theme';
 
 type ActiveKeypadField = 'price' | 'quantity' | null;
@@ -49,6 +52,7 @@ type ActiveKeypadField = 'price' | 'quantity' | null;
 export default function ItemFormScreen() {
   const insets = useSafeAreaInsets();
   const { showToast } = useToast();
+  const { user } = useAuth();
   const params = useLocalSearchParams<{ id?: string }>();
   const editId = typeof params.id === 'string' ? params.id : undefined;
 
@@ -66,6 +70,7 @@ export default function ItemFormScreen() {
   const addedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [name, setName] = useState(existing?.name ?? '');
+  const [nameError, setNameError] = useState<string | null>(null);
   const [rawPrice, setRawPrice] = useState(
     existing ? minorToKeypadString(existing.budgetedAmount) : '',
   );
@@ -79,6 +84,43 @@ export default function ItemFormScreen() {
     editId ? 'price' : null,
   );
   const [addedBadge, setAddedBadge] = useState(false);
+  const [itemsRetry, setItemsRetry] = useState(0);
+  const [itemsStatus, setItemsStatus] = useState<{
+    uid: string;
+    attempt: number;
+    loaded: boolean;
+    error: string | null;
+  } | null>(null);
+  const currentItemsStatus = itemsStatus?.uid === user?.uid && itemsStatus?.attempt === itemsRetry
+    ? itemsStatus
+    : null;
+  const itemsLoaded = currentItemsStatus?.loaded ?? false;
+  const itemsError = currentItemsStatus?.error ?? null;
+
+  useEffect(() => {
+    if (!user?.uid) return;
+    const uid = user.uid;
+    const { repositories, localStore } = getServiceContainer();
+    return repositories.item.subscribeAll(
+      uid,
+      (items, meta) => {
+        if (!meta?.fromCache) {
+          void localStore.setAllItemsCache(uid, items).catch(() => {
+            setItemsStatus({
+              uid,
+              attempt: itemsRetry,
+              loaded: true,
+              error: 'Could not save item names for offline checks.',
+            });
+          });
+          setItemsStatus({ uid, attempt: itemsRetry, loaded: true, error: null });
+        }
+      },
+      (error) => {
+        setItemsStatus({ uid, attempt: itemsRetry, loaded: false, error: error.userMessage });
+      },
+    );
+  }, [user?.uid, itemsRetry]);
 
   // Hydrate form once if `existing` arrives asynchronously after mount.
   const hydratedRef = useRef(Boolean(existing));
@@ -106,8 +148,8 @@ export default function ItemFormScreen() {
   const parsedQty = parseKeypadQuantity(rawQty);
   const effectiveQty = parsedQty > 0 ? parsedQty : 1;
   const totalMinor = multiplyMinor(parsedUnitMinor, effectiveQty);
-  // Never disable Save because of network state — only local validation.
   const canSave =
+    (itemsLoaded || isOffline) &&
     name.trim().length > 0 && parsedUnitMinor > 0 && parsedQty >= 1;
 
   const handleStepQuantity = (delta: number) => {
@@ -161,8 +203,10 @@ export default function ItemFormScreen() {
         showToast(`Added "${savedName}" from ${formatMonthName(monthKey)} onward.`);
       }
       router.back();
-    } catch {
-      // Error snackbar already triggered by useBudgetActions.
+    } catch (error) {
+      if (error instanceof AppError && error.code === 'CONFLICT') {
+        setNameError(error.userMessage);
+      }
     }
   };
 
@@ -198,8 +242,10 @@ export default function ItemFormScreen() {
       requestAnimationFrame(() => {
         nameInputRef.current?.focus();
       });
-    } catch {
-      // Error snackbar already triggered by useBudgetActions.
+    } catch (error) {
+      if (error instanceof AppError && error.code === 'CONFLICT') {
+        setNameError(error.userMessage);
+      }
     }
   };
 
@@ -257,7 +303,10 @@ export default function ItemFormScreen() {
             ref={nameInputRef}
             autoFocus={!editId}
             value={name}
-            onChangeText={setName}
+            onChangeText={(value) => {
+              setName(value);
+              setNameError(null);
+            }}
             onFocus={() => setActiveField(null)}
             placeholder="e.g. Rice 5kg, Data bundle"
             placeholderTextColor={colors.muted}
@@ -269,6 +318,23 @@ export default function ItemFormScreen() {
             }}
             accessibilityLabel="Item name"
           />
+          {nameError ? (
+            <Text style={styles.errorText} accessibilityRole="alert">
+              {nameError}
+            </Text>
+          ) : null}
+          {itemsError ? (
+            <View>
+              <Text style={styles.errorText} accessibilityRole="alert">
+                {itemsError}
+              </Text>
+              <Pressable onPress={() => setItemsRetry((attempt) => attempt + 1)} accessibilityRole="button">
+                <Text style={styles.label}>Retry checking item names</Text>
+              </Pressable>
+            </View>
+          ) : !itemsLoaded && !isOffline ? (
+            <Text style={styles.label}>Checking existing item names...</Text>
+          ) : null}
         </View>
 
         {/* Unit price + Quantity side-by-side */}
@@ -523,6 +589,12 @@ const styles = StyleSheet.create({
     fontFamily: fontFamily.semibold,
     fontSize: 13,
     color: alpha.ink55,
+    marginLeft: spacing.xs,
+  },
+  errorText: {
+    fontFamily: fontFamily.medium,
+    fontSize: 12,
+    color: colors.danger,
     marginLeft: spacing.xs,
   },
   input: {

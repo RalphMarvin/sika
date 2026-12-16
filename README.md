@@ -84,6 +84,7 @@ Monthly lists are derived per viewed month (`YYYY-MM`) from `BudgetItem` templat
 - **Active items in month `M`:** An item appears in `M` when `startMonth <= M` and (`endMonth == null` or `M <= endMonth`). Viewing a new or future month automatically derives all active templates unticked without writing any documents.
 - **Month rollover:** If a viewed month has no `MonthBudget` document yet, Sika reads the previous month's budget (`1` doc read) and displays a banner (`"No budget set for {Month}. Use last month's budget (X)?"`) with a one-tap copy action via `MonthRepository.setBudget`. Viewing a month never auto-writes to Firestore.
 - **Adding an item:** Sets `startMonth` to the currently viewed month and `endMonth: null`, so it repeats every month from then on without altering past months.
+- **Item names:** Adding or renaming an item checks names case-insensitively across all retained items, including past and future months. Use a distinct name and notes for extra details. Offline checks use the last downloaded item list and local changes; names added on another device while offline may not be detected.
 - **Editing an item template:** Updates `budgetedAmount` for unbought items in the current and future months. Already-purchased items keep their recorded `actualAmount` snapshot in `records/{itemId}`, so historical spending never shifts.
 - **Deleting an item:** If the item started in the current month (or later), it is hard-deleted along with its records in a batch. Otherwise it is soft-removed by setting `endMonth = previousMonthKey(M)` and deleting records from `M` onward, preserving past months' history.
 - **Estimated items:** Marked with a `~` prefix; ticking an estimated item opens an actual-price confirmation sheet pre-filled with the estimate.
@@ -92,7 +93,7 @@ Monthly lists are derived per viewed month (`YYYY-MM`) from `BudgetItem` templat
 
 ## Firestore queries & approximate read counts per screen
 
-All subscriptions are scoped to a single `uid` and `monthKey` (`YYYY-MM`), with no unbounded history scans. Listeners unsubscribe automatically on unmount, month change, or sign-out.
+Month subscriptions are scoped to a single `uid` and `monthKey` (`YYYY-MM`). The item form also subscribes to all of the user's item templates for duplicate-name checks. Listeners unsubscribe automatically on unmount, month change, or sign-out.
 
 | Screen / Hook | Queries / Listeners | Approx. initial reads (N = active items, P = purchased records) |
 | --- | --- | --- |
@@ -101,7 +102,7 @@ All subscriptions are scoped to a single `uid` and `monthKey` (`YYYY-MM`), with 
 | **Budget Items** (`useMonthData(M)`) | Same 3 scoped listeners for `M` (+1 rollover check if budget missing) | `1 + N + P` |
 | **Overview** (`useMonthData(M)`) | Same 3 scoped listeners for `M` (+1 rollover check if budget missing) | `1 + N + P` |
 | **Create Budget modal** (`useMonthData(targetMonth)`) | Same 3 scoped listeners for `targetMonth` | `1 + N + P` |
-| **Add / Edit Item modal** (`useMonthData(M)`) | Same 3 scoped listeners for `M` | `1 + N + P` |
+| **Add / Edit Item modal** (`useMonthData(M)`) | Same 3 scoped listeners for `M`, plus all item templates for name checks | `1 + N + P + A` (A = all retained items) |
 | **Settings** | Reuses `AuthContext` profile listener | 0 extra reads |
 
 *Note on offline behavior:* Because the Firebase JS SDK on React Native only provides an in-memory cache (no IndexedDB disk persistence), Sika implements its own local-first persistence and background sync layer on top of `@react-native-async-storage/async-storage` and `@react-native-community/netinfo` (both Expo Go compatible).
@@ -115,6 +116,7 @@ All subscriptions are scoped to a single `uid` and `monthKey` (`YYYY-MM`), with 
 - **Client-generated IDs (`src/local/id.ts`):** New items receive a deterministic 20-character Firestore-style ID and client-side `Timestamp` on the device before any network call. Purchase records already use `itemId` as their document ID.
 - **Per-uid LocalStore (`src/local/LocalStore.ts`):** Persisted in AsyncStorage under `sika:v1:*:{uid}`:
   - **Read cache (`months`):** Last known authoritative server state per month (`budget`, `previousMonthBudget`, `items`, `records`), updated whenever a non-cache Firestore snapshot arrives and hydrated on app start so screens render immediately even offline after an app restart.
+  - **Item-name cache (`items`):** Last authoritative list of all item templates, used alongside pending changes to check names offline.
   - **Outbox (`outbox`):** Ordered FIFO queue of pending mutations (`addItem`, `updateItem`, `removeItem`, `setPurchased`, `setMonthBudget`), durably persisted on every enqueue.
   - **Failed list (`failed`):** Permanently failed operations surfaced to the user with **Retry** and **Discard** actions so data is never silently dropped.
 - **Merged view reducer (`src/local/applyPending.ts`):** Pure reducer computing `view = cached server state + pending/failed outbox ops`, plus per-item sync badges (`synced`, `pending`, `failed`). `useMonthData` feeds the merged state into the unchanged pure `BudgetService` summary and breakdown functions.
@@ -140,6 +142,7 @@ All subscriptions are scoped to a single `uid` and `monthKey` (`YYYY-MM`), with 
 - Web-style Firestore IndexedDB persistence is not available in React Native with the Firebase JS SDK; offline durability is therefore provided by Sika's AsyncStorage read cache and outbox rather than Firestore's internal cache.
 - Auth account-management operations (sign in/up, email/password change, account deletion) still require an active internet connection.
 - Concurrent edits to the same document from two devices while both are offline resolve via last-write-wins by client clock rather than field-level CRDTs.
+- Item-name checks are not atomic across devices; concurrent or offline additions can still result in duplicate names.
 
 ---
 

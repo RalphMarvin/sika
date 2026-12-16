@@ -34,6 +34,12 @@ export interface ItemRepository {
     updatedAt?: Date,
   ): Promise<void>;
   get(uid: string, itemId: string): Promise<BudgetItem | null>;
+  listAll(uid: string): Promise<BudgetItem[]>;
+  subscribeAll(
+    uid: string,
+    cb: (items: BudgetItem[], meta?: SnapshotMeta) => void,
+    onError?: ErrorCallback,
+  ): Unsubscribe;
   listActiveInMonth(uid: string, monthKey: MonthKey): Promise<BudgetItem[]>;
   subscribeActiveInMonth(
     uid: string,
@@ -166,6 +172,33 @@ export class FirestoreItemRepository implements ItemRepository {
     } catch (error) {
       throw mapFirebaseError(error, 'Failed to load budget item.');
     }
+  }
+
+  async listAll(uid: string): Promise<BudgetItem[]> {
+    try {
+      const snapshot = await getDocs(this.itemsCollection(uid));
+      return snapshot.docs.map((docSnap) => docSnap.data());
+    } catch (error) {
+      throw mapFirebaseError(error, 'Failed to load budget items.');
+    }
+  }
+
+  subscribeAll(
+    uid: string,
+    cb: (items: BudgetItem[], meta?: SnapshotMeta) => void,
+    onError?: ErrorCallback,
+  ): Unsubscribe {
+    return onSnapshot(
+      this.itemsCollection(uid),
+      { includeMetadataChanges: true },
+      (snapshot) => {
+        cb(snapshot.docs.map((docSnap) => docSnap.data()), {
+          fromCache: snapshot.metadata.fromCache,
+          hasPendingWrites: snapshot.metadata.hasPendingWrites,
+        });
+      },
+      (error) => onError?.(mapFirebaseError(error, 'Failed to load budget items.')),
+    );
   }
 
   async listActiveInMonth(uid: string, monthKey: MonthKey): Promise<BudgetItem[]> {

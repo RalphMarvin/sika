@@ -17,6 +17,10 @@ function monthsKey(uid: string): string {
   return `${STORAGE_PREFIX}:months:${uid}`;
 }
 
+function itemsKey(uid: string): string {
+  return `${STORAGE_PREFIX}:items:${uid}`;
+}
+
 function outboxKey(uid: string): string {
   return `${STORAGE_PREFIX}:outbox:${uid}`;
 }
@@ -180,6 +184,7 @@ function createEmptyUserState(uid: string): UserLocalState {
   return {
     uid,
     months: {},
+    allItems: null,
     outbox: [],
     failed: [],
     hydrated: false,
@@ -278,12 +283,14 @@ export class LocalStore {
 
     const promise = (async () => {
       let rawMonths: string | null = null;
+      let rawItems: string | null = null;
       let rawOutbox: string | null = null;
       let rawFailed: string | null = null;
 
       try {
-        [rawMonths, rawOutbox, rawFailed] = await Promise.all([
+        [rawMonths, rawItems, rawOutbox, rawFailed] = await Promise.all([
           this.storage.getItem(monthsKey(uid)),
+          this.storage.getItem(itemsKey(uid)),
           this.storage.getItem(outboxKey(uid)),
           this.storage.getItem(failedKey(uid)),
         ]);
@@ -296,6 +303,7 @@ export class LocalStore {
       );
       const storedOutbox = safeParseJson<OutboxOp[]>(rawOutbox) ?? [];
       const storedFailed = safeParseJson<OutboxOp[]>(rawFailed) ?? [];
+      const storedItems = safeParseJson<SerializedBudgetItem[]>(rawItems);
 
       // Merge with any in-memory writes that happened before hydration resolved.
       const existing = this.ensureState(uid);
@@ -317,6 +325,9 @@ export class LocalStore {
       const next: UserLocalState = {
         uid,
         months: mergedMonths,
+        allItems: existing.allItems ?? (Array.isArray(storedItems)
+          ? storedItems.map(deserializeBudgetItem)
+          : null),
         outbox: mergedOutbox,
         failed: mergedFailed,
         hydrated: true,
@@ -380,6 +391,19 @@ export class LocalStore {
     });
     this.emit(uid);
     await this.persistMonths(uid);
+  }
+
+  async setAllItemsCache(uid: string, items: BudgetItem[]): Promise<void> {
+    const state = this.ensureState(uid);
+    this.states.set(uid, { ...state, allItems: items });
+    this.emit(uid);
+    await this.enqueuePersist(uid, async () => {
+      const currentItems = this.ensureState(uid).allItems;
+      await this.storage.setItem(
+        itemsKey(uid),
+        JSON.stringify(currentItems?.map(serializeBudgetItem) ?? null),
+      );
+    });
   }
 
   async enqueueOp(uid: string, op: OutboxOp): Promise<void> {
@@ -517,8 +541,8 @@ export class LocalStore {
       if (found) return found;
     }
 
-    // Gather base item from any cached month or addItem op, then apply item-level ops.
-    let base: BudgetItem | null = null;
+    // Gather the latest cached item, then apply item-level ops.
+    let base: BudgetItem | null = state.allItems?.find((i) => i.id === itemId) ?? null;
     for (const month of Object.values(state.months)) {
       const match = month.items.find((i) => i.id === itemId);
       if (match && (!base || match.updatedAt.getTime() >= base.updatedAt.getTime())) {
@@ -579,6 +603,19 @@ export class LocalStore {
     return base;
   }
 
+  getKnownItems(uid: string): BudgetItem[] {
+    const state = this.ensureState(uid);
+    const ids = new Set(
+      (state.allItems ?? Object.values(state.months).flatMap((month) => month.items))
+        .map((item) => item.id),
+    );
+    for (const op of [...state.failed, ...state.outbox]) {
+      if (op.type === 'addItem') ids.add(op.entityId);
+    }
+    return Array.from(ids, (id) => this.findItem(uid, id))
+      .filter((item): item is BudgetItem => item !== null);
+  }
+
   /**
    * Unloads in-memory state on sign-out while preserving durable storage on disk
    * so unsynced changes stay on this device and sync the next time the user signs in.
@@ -596,7 +633,7 @@ export class LocalStore {
   async clearUser(uid: string): Promise<void> {
     this.states.delete(uid);
     this.hydratePromises.delete(uid);
-    const keys = [monthsKey(uid), outboxKey(uid), failedKey(uid)];
+    const keys = [monthsKey(uid), itemsKey(uid), outboxKey(uid), failedKey(uid)];
     if (this.storage.multiRemove) {
       await this.storage.multiRemove(keys);
     } else {

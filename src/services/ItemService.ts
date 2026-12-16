@@ -40,6 +40,10 @@ export interface UpdateBudgetItemInput {
   note?: string | null;
 }
 
+function normalizedItemName(name: string): string {
+  return name.trim().toLowerCase();
+}
+
 export class ItemService {
   private readonly itemRepo: ItemRepository;
   private readonly recordRepo: RecordRepository;
@@ -79,6 +83,8 @@ export class ItemService {
     const validNote = normalizeOptionalNote(input.note);
 
     if (this.localStore) {
+      await this.localStore.hydrate(validUid);
+      this.assertUniqueName(validName, this.localStore.getKnownItems(validUid));
       const itemId = generateClientId();
       const nowMs = Date.now();
       const created: BudgetItem = {
@@ -122,6 +128,7 @@ export class ItemService {
       return created;
     }
 
+    this.assertUniqueName(validName, await this.itemRepo.listAll(validUid));
     return this.itemRepo.create(validUid, {
       name: validName,
       category: validCategory,
@@ -175,9 +182,13 @@ export class ItemService {
     }
 
     if (this.localStore) {
+      await this.localStore.hydrate(validUid);
       const existing = this.localStore.findItem(validUid, validItemId);
       if (!existing) {
         throw new AppError('NOT_FOUND', 'Budget item could not be found.');
+      }
+      if (payload.name && normalizedItemName(payload.name) !== normalizedItemName(existing.name)) {
+        this.assertUniqueName(payload.name, this.localStore.getKnownItems(validUid), validItemId);
       }
 
       const nowMs = Date.now();
@@ -206,7 +217,22 @@ export class ItemService {
       throw new AppError('NOT_FOUND', 'Budget item could not be found.');
     }
 
+    if (payload.name && normalizedItemName(payload.name) !== normalizedItemName(existing.name)) {
+      this.assertUniqueName(payload.name, await this.itemRepo.listAll(validUid), validItemId);
+    }
     await this.itemRepo.update(validUid, validItemId, payload);
+  }
+
+  private assertUniqueName(name: string, items: BudgetItem[], excludeId?: string): void {
+    const duplicate = items.find(
+      (item) => item.id !== excludeId && normalizedItemName(item.name) === normalizedItemName(name),
+    );
+    if (duplicate) {
+      throw new AppError(
+        'CONFLICT',
+        'This item name already exists. Change the name and use notes for extra details.',
+      );
+    }
   }
 
   /**

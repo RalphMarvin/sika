@@ -112,6 +112,7 @@ export interface CachedMonthState {
 export interface UserLocalState {
   uid: string;
   months: Record<MonthKey, CachedMonthState>;
+  allItems: BudgetItem[] | null;
   outbox: OutboxOp[];
   failed: OutboxOp[];
   hydrated: boolean;

@@ -3,6 +3,7 @@ import { describe, it } from 'node:test';
 
 import { AppError } from '../lib/errors.ts';
 import { MAX_MINOR_AMOUNT } from '../lib/money.ts';
+import { LocalStore, MemoryStorage } from '../local/index.ts';
 import type {
   BudgetCategory,
   BudgetItem,
@@ -50,6 +51,12 @@ function createMocks(initialItems: BudgetItem[] = []) {
     },
     async get(_uid, itemId) {
       return items.get(itemId) ?? null;
+    },
+    async listAll() {
+      return Array.from(items.values());
+    },
+    subscribeAll() {
+      return () => {};
     },
     async listActiveInMonth() {
       return Array.from(items.values());
@@ -175,6 +182,92 @@ describe('ItemService', () => {
         }),
       (err: unknown) => err instanceof AppError && err.code === 'VALIDATION_ERROR',
     );
+  });
+
+  it('rejects duplicate names regardless of case, whitespace, or item month', async () => {
+    const oldItem: BudgetItem = {
+      id: 'old-rice',
+      name: 'Rice',
+      category: 'food',
+      budgetedAmount: 1000,
+      isEstimate: false,
+      startMonth: '2025-01',
+      endMonth: '2025-02',
+      createdAt: now,
+      updatedAt: now,
+    };
+    const { itemRepo, recordRepo, calls } = createMocks([oldItem]);
+    const service = new ItemService(itemRepo, recordRepo);
+    await assert.rejects(
+      () => service.addItem('user-1', '2026-12', {
+        name: '  rICE  ',
+        category: 'food',
+        budgetedAmount: 1000,
+        isEstimate: false,
+      }),
+      (err: unknown) =>
+        err instanceof AppError &&
+        err.code === 'CONFLICT' &&
+        err.userMessage.includes('notes'),
+    );
+    assert.equal(calls.created.length, 0);
+  });
+
+  it('prevents renaming to another item name without blocking unchanged names', async () => {
+    const rice: BudgetItem = {
+      id: 'rice',
+      name: 'Rice',
+      category: 'food',
+      budgetedAmount: 1000,
+      isEstimate: false,
+      startMonth: '2025-01',
+      endMonth: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    const beans: BudgetItem = { ...rice, id: 'beans', name: 'Beans' };
+    const { itemRepo, recordRepo, calls } = createMocks([rice, beans]);
+    const service = new ItemService(itemRepo, recordRepo);
+
+    await assert.rejects(() => service.updateItem('user-1', beans.id, { name: ' rice ' }), /already exists/);
+    await service.updateItem('user-1', beans.id, { name: 'BEANS', note: 'Extra details' });
+    assert.equal(calls.updated.length, 1);
+  });
+
+  it('checks offline cached and pending names, including edits and deletions', async () => {
+    const rice: BudgetItem = {
+      id: 'rice',
+      name: 'Rice',
+      category: 'food',
+      budgetedAmount: 1000,
+      isEstimate: false,
+      startMonth: '2027-01',
+      endMonth: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    const storage = new MemoryStorage();
+    const initialStore = new LocalStore(storage);
+    await initialStore.setAllItemsCache('user-1', [rice]);
+    const store = new LocalStore(storage);
+    const { itemRepo, recordRepo } = createMocks();
+    const service = new ItemService(itemRepo, recordRepo, store);
+    const input = {
+      name: 'rice',
+      category: 'food' as const,
+      budgetedAmount: 1000,
+      isEstimate: false,
+    };
+
+    await assert.rejects(() => service.addItem('user-1', '2026-12', input), /already exists/);
+    const beans = await service.addItem('user-1', '2026-12', { ...input, name: 'Beans' });
+    await assert.rejects(() => service.addItem('user-1', '2026-12', { ...input, name: ' BEANS ' }), /already exists/);
+    await assert.rejects(() => service.updateItem('user-1', beans.id, { name: 'RICE' }), /already exists/);
+    await service.updateItem('user-1', beans.id, { name: 'beans', note: 'Red beans' });
+    await service.updateItem('user-1', beans.id, { name: 'Lentils' });
+    await service.addItem('user-1', '2026-12', { ...input, name: 'Beans' });
+    await service.removeItem('user-1', rice.id, '2026-12');
+    await service.addItem('user-1', '2026-12', input);
   });
 
   it('soft-removes items from prior months and hard-deletes items created in the current month', async () => {

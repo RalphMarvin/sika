@@ -118,4 +118,31 @@ describe('LocalStore persistence & isolation', () => {
     assert.equal(afterDelete.outbox.length, 0);
     assert.equal(Object.keys(afterDelete.months).length, 0);
   });
+
+  it('persists and clears the all-items cache per user', async () => {
+    const storage = new MemoryStorage();
+    const store = new LocalStore(storage);
+    const timestamp = new Date('2026-12-01T10:00:00.000Z');
+    await store.setAllItemsCache('alice', [{
+      id: 'rice',
+      name: 'Rice',
+      category: 'food',
+      budgetedAmount: 100,
+      isEstimate: false,
+      startMonth: '2027-01',
+      endMonth: null,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    }]);
+
+    const restarted = new LocalStore(storage);
+    await restarted.hydrate('alice');
+    assert.equal(restarted.getKnownItems('alice')[0]?.name, 'Rice');
+    assert.ok(restarted.getKnownItems('alice')[0]?.createdAt instanceof Date);
+    await restarted.hydrate('bob');
+    assert.deepEqual(restarted.getKnownItems('bob'), []);
+    await restarted.clearUser('alice');
+    await restarted.hydrate('alice');
+    assert.deepEqual(restarted.getKnownItems('alice'), []);
+  });
 });
