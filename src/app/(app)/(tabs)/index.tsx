@@ -4,7 +4,6 @@ import {
   ArrowUpRight,
   Bell,
   Plus,
-  Search,
   ShoppingBag,
   SlidersHorizontal,
   Wallet,
@@ -108,7 +107,7 @@ export default function HomeScreen() {
       ]}
       showsVerticalScrollIndicator={false}
     >
-      {/* Top row: Avatar, Search, Bell */}
+      {/* Top row: Avatar, sync status, Bell */}
       <View style={styles.topRow}>
         <View style={styles.avatarWrap}>
           <Pressable
@@ -124,14 +123,6 @@ export default function HomeScreen() {
 
         <View style={styles.topActions}>
           <SyncStatusChip />
-
-          <IconButton
-            variant="white"
-            accessibilityLabel="Search budget items"
-            onPress={() => router.navigate('/(app)/(tabs)/items')}
-          >
-            <Search size={20} color={colors.ink} strokeWidth={2} />
-          </IconButton>
 
           <IconButton
             variant="white"
