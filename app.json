@@ -17,8 +17,8 @@
         "foregroundImage": "./assets/images/android-icon-foreground.png",
         "monochromeImage": "./assets/images/android-icon-monochrome.png"
       },
-      "edgeToEdgeEnabled": true,
-      "predictiveBackGestureEnabled": false
+      "predictiveBackGestureEnabled": false,
+      "package": "com.rmarvinaddosteam.sika"
     },
     "web": {
       "output": "server",
@@ -45,6 +45,17 @@
     "experiments": {
       "typedRoutes": true,
       "reactCompiler": true
-    }
+    },
+    "extra": {
+      "router": {
+        "asyncRoutes": {
+          "web": true
+        }
+      },
+      "eas": {
+        "projectId": "a9694c00-1685-448d-89e5-bfcc02ccee16"
+      }
+    },
+    "owner": "rmarvinaddos-team"
   }
 }

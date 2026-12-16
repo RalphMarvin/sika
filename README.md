@@ -228,6 +228,19 @@ npm run test:rules    # Firestore security rules tests against the local Firebas
 
 ---
 
+## Android release build for a phone
+
+The `preview` EAS build profile produces an installable release APK without developer tools or a development server. To build it:
+
+1. Sign in with `npx eas-cli@latest login`, then run `npx eas-cli@latest build:configure --platform android` to link the project to your Expo account.
+2. In the project's Expo dashboard, add the six Firebase variables listed above to the **preview** environment. The gitignored `.env` file is not uploaded to EAS. These `EXPO_PUBLIC_` values are embedded in the app and must not contain secrets.
+3. Run `npx eas-cli@latest build --platform android --profile preview`. Follow the prompts to choose an Android application ID and configure signing; keep the same ID and signing key for future updates.
+4. Open the completed build's APK link on your Android phone, download it, and allow installation from that source if prompted.
+
+The APK link provides access to the build, so share it only with trusted testers. A Google Play developer account is not needed for direct installation.
+
+---
+
 ## Deploying Firestore rules & indexes
 
 With the Firebase CLI installed and authenticated (`firebase login`), run:
