@@ -58,6 +58,17 @@ function SkeletonBox({
   );
 }
 
+export function NotificationsSkeleton() {
+  return (
+    <View style={styles.stack} accessibilityLabel="Loading notifications">
+      <SkeletonBox width={80} height={14} borderRadius={radii.pill} />
+      <SkeletonBox height={108} borderRadius={radii.card} />
+      <SkeletonBox height={108} borderRadius={radii.card} />
+      <SkeletonBox height={108} borderRadius={radii.card} />
+    </View>
+  );
+}
+
 export function HomeSkeleton() {
   return (
     <View style={styles.stack} accessibilityLabel="Loading home overview">

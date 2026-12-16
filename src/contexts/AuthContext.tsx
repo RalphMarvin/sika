@@ -25,6 +25,7 @@ export interface AuthContextValue {
   signOut: () => Promise<void>;
   sendPasswordReset: (email: string) => Promise<void>;
   updateName: (name: string) => Promise<void>;
+  updateMonthEndNotificationsEnabled: (enabled: boolean) => Promise<void>;
   updateEmail: (newEmail: string, currentPassword: string) => Promise<void>;
   updatePassword: (currentPassword: string, newPassword: string) => Promise<void>;
   deleteAccount: (currentPassword: string) => Promise<void>;
@@ -135,8 +136,11 @@ export function AuthProvider({ children, authService }: AuthProviderProps) {
 
   const signOut = useCallback(async () => {
     const currentUid = user?.uid ?? null;
-    const { syncEngine, localStore } = getServiceContainer();
+    const { syncEngine, localStore, services } = getServiceContainer();
     syncEngine.setActiveUser(null);
+    // Cancel all scheduled local notifications so one user's budget summary can
+    // never fire for another account on this device.
+    await services.notification.cancelAllScheduled();
     await service.signOut();
     if (currentUid) {
       // Keep the user's persisted outbox on disk so unsynced changes sync on next sign-in.
@@ -164,6 +168,24 @@ export function AuthProvider({ children, authService }: AuthProviderProps) {
     [service],
   );
 
+  const updateMonthEndNotificationsEnabled = useCallback(
+    async (enabled: boolean) => {
+      await service.updateMonthEndNotificationsEnabled(enabled);
+      setProfile((prev) =>
+        prev ? { ...prev, monthEndNotificationsEnabled: enabled } : prev,
+      );
+      const { services } = getServiceContainer();
+      if (!enabled) {
+        await services.notification.cancelAllScheduled();
+      } else if (user?.uid) {
+        await services.notification
+          .syncCurrentMonthSchedule(user.uid, { enabled: true })
+          .catch(() => {});
+      }
+    },
+    [service, user],
+  );
+
   const updateEmail = useCallback(
     async (newEmail: string, currentPassword: string) => {
       await service.updateEmail(newEmail, currentPassword);
@@ -181,8 +203,9 @@ export function AuthProvider({ children, authService }: AuthProviderProps) {
   const deleteAccount = useCallback(
     async (currentPassword: string) => {
       const currentUid = user?.uid ?? null;
-      const { syncEngine, localStore } = getServiceContainer();
+      const { syncEngine, localStore, services } = getServiceContainer();
       syncEngine.setActiveUser(null);
+      await services.notification.cancelAllScheduled();
       await service.deleteAccount(currentPassword);
       if (currentUid) {
         await localStore.clearUser(currentUid);
@@ -213,6 +236,7 @@ export function AuthProvider({ children, authService }: AuthProviderProps) {
       signOut,
       sendPasswordReset,
       updateName,
+      updateMonthEndNotificationsEnabled,
       updateEmail,
       updatePassword,
       deleteAccount,
@@ -227,6 +251,7 @@ export function AuthProvider({ children, authService }: AuthProviderProps) {
       signOut,
       sendPasswordReset,
       updateName,
+      updateMonthEndNotificationsEnabled,
       updateEmail,
       updatePassword,
       deleteAccount,

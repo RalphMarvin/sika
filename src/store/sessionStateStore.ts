@@ -20,6 +20,7 @@ export function makeOptimisticKey(
 interface SessionState {
   selectedMonth: MonthKey;
   optimisticRecords: Record<string, OptimisticRecordOverride>;
+  pendingNotificationPrompt: boolean;
 
   setSelectedMonth: (monthKey: MonthKey) => void;
   nextMonth: () => void;
@@ -31,12 +32,14 @@ interface SessionState {
     override: OptimisticRecordOverride,
   ) => void;
   clearOptimisticRecord: (uid: string, monthKey: MonthKey, itemId: string) => void;
+  setPendingNotificationPrompt: (pending: boolean) => void;
   resetSessionState: () => void;
 }
 
 export const useSessionStateStore = create<SessionState>((set) => ({
   selectedMonth: currentMonthKey(),
   optimisticRecords: {},
+  pendingNotificationPrompt: false,
 
   setSelectedMonth: (monthKey) => {
     if (!isValidMonthKey(monthKey)) return;
@@ -70,9 +73,13 @@ export const useSessionStateStore = create<SessionState>((set) => ({
       return { optimisticRecords: next };
     }),
 
+  setPendingNotificationPrompt: (pending) =>
+    set({ pendingNotificationPrompt: pending }),
+
   resetSessionState: () =>
     set({
       selectedMonth: currentMonthKey(),
       optimisticRecords: {},
+      pendingNotificationPrompt: false,
     }),
 }));

@@ -1,6 +1,6 @@
-import { router } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 import { ArrowLeft, Calendar, ShoppingBag } from 'lucide-react-native';
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ScrollView,
   StyleSheet,
@@ -23,7 +23,7 @@ import { OverviewSkeleton } from '@/components/Skeletons';
 import { useToast } from '@/components/Toast';
 import { useBudgetActions, useMonthData, useSelectedMonth } from '@/hooks';
 import { formatMinorMoney } from '@/lib/money';
-import { formatMonthName, formatShortDate } from '@/lib/months';
+import { formatMonthName, formatShortDate, isValidMonthKey } from '@/lib/months';
 import { alpha, colors, fontFamily, radii, spacing } from '@/theme';
 
 export default function OverviewScreen() {
@@ -33,7 +33,15 @@ export default function OverviewScreen() {
   const [showPicker, setShowPicker] = useState(false);
   const [copyingBudget, setCopyingBudget] = useState(false);
 
-  const { monthKey, prev, next } = useSelectedMonth();
+  const { month: monthParam } = useLocalSearchParams<{ month?: string }>();
+  const { monthKey, prev, next, set: setSelectedMonth } = useSelectedMonth();
+
+  useEffect(() => {
+    if (monthParam && isValidMonthKey(monthParam)) {
+      setSelectedMonth(monthParam);
+    }
+  }, [monthParam, setSelectedMonth]);
+
   const { data, loading, error, retry } = useMonthData(monthKey);
   const { copyPreviousMonthBudget } = useBudgetActions();
 

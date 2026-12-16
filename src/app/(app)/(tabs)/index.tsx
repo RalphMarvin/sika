@@ -35,7 +35,12 @@ import { HomeSkeleton } from '@/components/Skeletons';
 import { FailedSyncBanner, SyncStatusChip } from '@/components/SyncStatusChip';
 import { useToast } from '@/components/Toast';
 import { useAuth } from '@/contexts/AuthContext';
-import { useBudgetActions, useMonthData, useSelectedMonth } from '@/hooks';
+import {
+  useBudgetActions,
+  useMonthData,
+  useSelectedMonth,
+  useUnreadNotificationCount,
+} from '@/hooks';
 import { getUserInitial } from '@/lib/authValidation';
 import { formatMinorMoney } from '@/lib/money';
 import { formatMonthName } from '@/lib/months';
@@ -55,8 +60,8 @@ export default function HomeScreen() {
   const { monthKey } = useSelectedMonth();
   const { data, loading, error, retry } = useMonthData(monthKey);
   const { copyPreviousMonthBudget } = useBudgetActions();
+  const unreadCount = useUnreadNotificationCount();
 
-  const [showNotice, setShowNotice] = useState(false);
   const [copyingBudget, setCopyingBudget] = useState(false);
 
   const displayName = profile?.name ?? user?.displayName;
@@ -124,27 +129,35 @@ export default function HomeScreen() {
         <View style={styles.topActions}>
           <SyncStatusChip />
 
-          <IconButton
-            variant="white"
-            accessibilityLabel="Budget notifications"
-            onPress={() => setShowNotice((prev) => !prev)}
-          >
-            <Bell size={20} color={colors.ink} strokeWidth={2} />
-          </IconButton>
+          <View style={styles.bellWrap}>
+            <IconButton
+              variant="white"
+              accessibilityLabel={
+                unreadCount > 0
+                  ? `Notifications, ${unreadCount} unread ${unreadCount === 1 ? 'notification' : 'notifications'}`
+                  : 'Notifications'
+              }
+              onPress={() => router.push('/notifications')}
+            >
+              <Bell size={20} color={colors.ink} strokeWidth={2} />
+            </IconButton>
+            {unreadCount > 0 ? (
+              <View
+                pointerEvents="none"
+                style={styles.unreadBadge}
+                accessibilityLabel={`${unreadCount} unread ${unreadCount === 1 ? 'notification' : 'notifications'}`}
+              >
+                <Text style={styles.unreadBadgeText}>
+                  {unreadCount > 9 ? '9+' : String(unreadCount)}
+                </Text>
+              </View>
+            ) : null}
+          </View>
         </View>
       </View>
 
       <OfflineBanner />
       <FailedSyncBanner />
-
-      {showNotice && data ? (
-        <View style={styles.noticeBanner}>
-          <Text style={styles.noticeText}>
-            {data.summary.purchasedCount} of {data.summary.totalCount} items bought in{' '}
-            {monthName}. {formatMinorMoney(data.summary.left)} left in budget.
-          </Text>
-        </View>
-      ) : null}
 
       {/* Greeting + big screen title */}
       <View style={styles.greetingBlock}>
@@ -418,17 +431,28 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: spacing.sm,
   },
-  noticeBanner: {
-    backgroundColor: colors.white,
-    borderRadius: radii.md,
-    paddingHorizontal: spacing.lg,
-    paddingVertical: spacing.md,
-    elevation: 1,
+  bellWrap: {
+    position: 'relative',
   },
-  noticeText: {
-    fontFamily: fontFamily.medium,
-    fontSize: 13,
+  unreadBadge: {
+    position: 'absolute',
+    top: -2,
+    right: -2,
+    minWidth: 20,
+    height: 20,
+    paddingHorizontal: 5,
+    borderRadius: radii.pill,
+    backgroundColor: colors.lime,
+    borderWidth: 2,
+    borderColor: colors.background,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  unreadBadgeText: {
+    fontFamily: fontFamily.extrabold,
+    fontSize: 10,
     color: colors.ink,
+    lineHeight: 12,
   },
   greetingBlock: {
     gap: 2,

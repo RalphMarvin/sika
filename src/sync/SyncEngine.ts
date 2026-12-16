@@ -4,6 +4,7 @@ import type { LocalStore, OutboxOp } from '../local/index.ts';
 import type {
   ItemRepository,
   MonthRepository,
+  NotificationRepository,
   RecordRepository,
 } from '../repositories/index.ts';
 
@@ -42,6 +43,10 @@ export interface SyncRepositories {
   >;
   month: Pick<MonthRepository, 'setBudget'>;
   record: Pick<RecordRepository, 'markPurchased' | 'markUnpurchased'>;
+  notification?: Pick<
+    NotificationRepository,
+    'upsert' | 'markRead' | 'markAllRead' | 'delete'
+  >;
 }
 
 export interface SyncEngineOptions {
@@ -707,6 +712,76 @@ export class SyncEngine {
             updatedAt: new Date(p.updatedAtMs),
           },
         );
+        return;
+      }
+
+      case 'createNotification': {
+        const repo = this.repositories.notification;
+        if (!repo) return;
+        const p = op.payload;
+        const saved = await repo.upsert(uid, {
+          id: p.id,
+          type: p.type,
+          title: p.title,
+          body: p.body,
+          monthKey: p.monthKey,
+          budgetAmount: p.budgetAmount,
+          usedAmount: p.usedAmount,
+          createdAt: new Date(p.createdAtMs),
+        });
+        const current = this.localStore.getState(uid).notifications;
+        if (!current.some((n) => n.id === saved.id)) {
+          await this.localStore.setNotificationsCache(uid, [saved, ...current]);
+        }
+        return;
+      }
+
+      case 'markNotificationRead': {
+        const repo = this.repositories.notification;
+        if (!repo) return;
+        const p = op.payload;
+        const readAt = new Date(p.readAtMs);
+        await repo.markRead(uid, p.notificationId, readAt);
+        const current = this.localStore.getState(uid).notifications;
+        if (current.some((n) => n.id === p.notificationId && n.readAt === null)) {
+          await this.localStore.setNotificationsCache(
+            uid,
+            current.map((n) =>
+              n.id === p.notificationId && n.readAt === null
+                ? { ...n, readAt }
+                : n,
+            ),
+          );
+        }
+        return;
+      }
+
+      case 'markAllNotificationsRead': {
+        const repo = this.repositories.notification;
+        if (!repo) return;
+        const readAt = new Date(op.payload.readAtMs);
+        await repo.markAllRead(uid, readAt);
+        const current = this.localStore.getState(uid).notifications;
+        if (current.some((n) => n.readAt === null)) {
+          await this.localStore.setNotificationsCache(
+            uid,
+            current.map((n) => (n.readAt === null ? { ...n, readAt } : n)),
+          );
+        }
+        return;
+      }
+
+      case 'deleteNotification': {
+        const repo = this.repositories.notification;
+        if (!repo) return;
+        await repo.delete(uid, op.payload.notificationId);
+        const current = this.localStore.getState(uid).notifications;
+        if (current.some((n) => n.id === op.payload.notificationId)) {
+          await this.localStore.setNotificationsCache(
+            uid,
+            current.filter((n) => n.id !== op.payload.notificationId),
+          );
+        }
         return;
       }
     }

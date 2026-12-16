@@ -11,11 +11,13 @@ import {
 } from '@firebase/rules-unit-testing';
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocs,
   serverTimestamp,
   setDoc,
+  updateDoc,
   type Firestore,
 } from 'firebase/firestore';
 
@@ -199,5 +201,55 @@ describe('Firestore security rules against real Sika queries', () => {
         updatedAt: serverTimestamp(),
       }),
     );
+  });
+
+  it('enforces owner-only access, create validation, readAt-only updates, and delete on notifications', async () => {
+    const aliceDb = testEnv.authenticatedContext('alice').firestore();
+    const bobDb = testEnv.authenticatedContext('bob').firestore();
+    const notifRef = doc(aliceDb, 'users', 'alice', 'notifications', 'result-2026-04');
+
+    // Valid create by owner
+    await assertSucceeds(
+      setDoc(notifRef, {
+        id: 'result-2026-04',
+        type: 'budget_within',
+        title: 'You stayed within budget! 🎉',
+        body: 'Great discipline!',
+        monthKey: '2026-04',
+        budgetAmount: 100000,
+        usedAmount: 85000,
+        createdAt: serverTimestamp(),
+        readAt: null,
+      }),
+    );
+
+    // Cross-user read/write denied
+    await assertFails(
+      getDoc(doc(bobDb, 'users', 'alice', 'notifications', 'result-2026-04')),
+    );
+
+    // Invalid notification type rejected
+    await assertFails(
+      setDoc(doc(aliceDb, 'users', 'alice', 'notifications', 'result-2026-05'), {
+        id: 'result-2026-05',
+        type: 'unknown_type',
+        title: 'Bad',
+        body: 'Bad',
+        monthKey: '2026-05',
+        budgetAmount: 1000,
+        usedAmount: 500,
+        createdAt: serverTimestamp(),
+        readAt: null,
+      }),
+    );
+
+    // Owner can update readAt only
+    await assertSucceeds(updateDoc(notifRef, { readAt: serverTimestamp() }));
+
+    // Updating title or body is rejected (snapshot immutability)
+    await assertFails(updateDoc(notifRef, { title: 'Tampered' }));
+
+    // Owner can delete
+    await assertSucceeds(deleteDoc(notifRef));
   });
 });

@@ -1,9 +1,11 @@
 import type {
+  AppNotification,
   BudgetCategory,
   BudgetItem,
   ItemRecord,
   MonthBudget,
   MonthKey,
+  NotificationType,
   UpdateBudgetItemData,
 } from '../models/index.ts';
 
@@ -12,7 +14,11 @@ export type OutboxOpType =
   | 'updateItem'
   | 'removeItem'
   | 'setPurchased'
-  | 'setMonthBudget';
+  | 'setMonthBudget'
+  | 'createNotification'
+  | 'markNotificationRead'
+  | 'markAllNotificationsRead'
+  | 'deleteNotification';
 
 export type SyncBadgeStatus = 'synced' | 'pending' | 'failed';
 
@@ -59,12 +65,41 @@ export interface SetMonthBudgetOpPayload {
   updatedAtMs: number;
 }
 
+export interface CreateNotificationOpPayload {
+  id: string;
+  type: NotificationType;
+  title: string;
+  body: string;
+  monthKey: MonthKey;
+  budgetAmount: number;
+  usedAmount: number;
+  createdAtMs: number;
+}
+
+export interface MarkNotificationReadOpPayload {
+  notificationId: string;
+  readAtMs: number;
+}
+
+export interface MarkAllNotificationsReadOpPayload {
+  readAtMs: number;
+}
+
+export interface DeleteNotificationOpPayload {
+  notificationId: string;
+  deletedAtMs: number;
+}
+
 export type OutboxOpPayloadMap = {
   addItem: AddItemOpPayload;
   updateItem: UpdateItemOpPayload;
   removeItem: RemoveItemOpPayload;
   setPurchased: SetPurchasedOpPayload;
   setMonthBudget: SetMonthBudgetOpPayload;
+  createNotification: CreateNotificationOpPayload;
+  markNotificationRead: MarkNotificationReadOpPayload;
+  markAllNotificationsRead: MarkAllNotificationsReadOpPayload;
+  deleteNotification: DeleteNotificationOpPayload;
 };
 
 export interface BaseOutboxOp<TType extends OutboxOpType = OutboxOpType> {
@@ -91,13 +126,21 @@ export type UpdateItemOutboxOp = BaseOutboxOp<'updateItem'>;
 export type RemoveItemOutboxOp = BaseOutboxOp<'removeItem'>;
 export type SetPurchasedOutboxOp = BaseOutboxOp<'setPurchased'>;
 export type SetMonthBudgetOutboxOp = BaseOutboxOp<'setMonthBudget'>;
+export type CreateNotificationOutboxOp = BaseOutboxOp<'createNotification'>;
+export type MarkNotificationReadOutboxOp = BaseOutboxOp<'markNotificationRead'>;
+export type MarkAllNotificationsReadOutboxOp = BaseOutboxOp<'markAllNotificationsRead'>;
+export type DeleteNotificationOutboxOp = BaseOutboxOp<'deleteNotification'>;
 
 export type OutboxOp =
   | AddItemOutboxOp
   | UpdateItemOutboxOp
   | RemoveItemOutboxOp
   | SetPurchasedOutboxOp
-  | SetMonthBudgetOutboxOp;
+  | SetMonthBudgetOutboxOp
+  | CreateNotificationOutboxOp
+  | MarkNotificationReadOutboxOp
+  | MarkAllNotificationsReadOutboxOp
+  | DeleteNotificationOutboxOp;
 
 export interface CachedMonthState {
   monthKey: MonthKey;
@@ -113,6 +156,9 @@ export interface UserLocalState {
   uid: string;
   months: Record<MonthKey, CachedMonthState>;
   allItems: BudgetItem[] | null;
+  notifications: AppNotification[];
+  notificationsUpdatedAt: number;
+  notificationPrompted: boolean;
   outbox: OutboxOp[];
   failed: OutboxOp[];
   hydrated: boolean;

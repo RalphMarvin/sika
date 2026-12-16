@@ -14,19 +14,24 @@ export interface UserProfileDoc extends DocumentData {
   uid: string;
   name: string;
   email: string;
+  monthEndNotificationsEnabled?: boolean;
   createdAt: Timestamp;
   updatedAt: Timestamp;
 }
 
 export const userProfileConverter: FirestoreDataConverter<UserProfile, UserProfileDoc> = {
   toFirestore(profile: WithFieldValue<UserProfile>): WithFieldValue<UserProfileDoc> {
-    return {
+    const doc: WithFieldValue<UserProfileDoc> = {
       uid: profile.uid,
       name: profile.name,
       email: profile.email,
       createdAt: dateToFirestoreTimestamp(profile.createdAt),
       updatedAt: dateToFirestoreTimestamp(profile.updatedAt),
     };
+    if (profile.monthEndNotificationsEnabled !== undefined) {
+      doc.monthEndNotificationsEnabled = profile.monthEndNotificationsEnabled;
+    }
+    return doc;
   },
 
   fromFirestore(
@@ -38,6 +43,9 @@ export const userProfileConverter: FirestoreDataConverter<UserProfile, UserProfi
       uid: data.uid ?? snapshot.id,
       name: data.name,
       email: data.email,
+      ...(typeof data.monthEndNotificationsEnabled === 'boolean'
+        ? { monthEndNotificationsEnabled: data.monthEndNotificationsEnabled }
+        : {}),
       createdAt: timestampToDate(data.createdAt),
       updatedAt: timestampToDate(data.updatedAt),
     };

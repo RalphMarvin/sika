@@ -4,6 +4,11 @@ export {
   type MergedMonthState,
   type MonthServerState,
 } from './applyPending.ts';
+export {
+  applyPendingNotifications,
+  type ApplyPendingNotificationsParams,
+  type MergedNotificationsState,
+} from './applyPendingNotifications.ts';
 export { generateClientId, generateOpId } from './id.ts';
 export { LocalStore, type LocalStoreListener } from './LocalStore.ts';
 export {
@@ -16,6 +21,14 @@ export type {
   AddItemOutboxOp,
   BaseOutboxOp,
   CachedMonthState,
+  CreateNotificationOpPayload,
+  CreateNotificationOutboxOp,
+  DeleteNotificationOpPayload,
+  DeleteNotificationOutboxOp,
+  MarkAllNotificationsReadOpPayload,
+  MarkAllNotificationsReadOutboxOp,
+  MarkNotificationReadOpPayload,
+  MarkNotificationReadOutboxOp,
   OutboxOp,
   OutboxOpPayloadMap,
   OutboxOpType,

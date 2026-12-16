@@ -92,6 +92,9 @@ export class FirestoreUserRepository implements UserRepository {
       if (partial.email !== undefined) {
         updates.email = partial.email;
       }
+      if (partial.monthEndNotificationsEnabled !== undefined) {
+        updates.monthEndNotificationsEnabled = partial.monthEndNotificationsEnabled;
+      }
       await updateDoc(doc(this.db, 'users', uid), updates);
     } catch (error) {
       throw mapFirebaseError(error, 'Failed to update user profile.');
@@ -116,6 +119,13 @@ export class FirestoreUserRepository implements UserRepository {
           refsToDelete.push(recordDoc.ref);
         }
         refsToDelete.push(monthDoc.ref);
+      }
+
+      const notificationsSnap = await getDocs(
+        collection(this.db, 'users', uid, 'notifications'),
+      );
+      for (const notifDoc of notificationsSnap.docs) {
+        refsToDelete.push(notifDoc.ref);
       }
 
       refsToDelete.push(doc(this.db, 'users', uid));

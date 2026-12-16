@@ -12,6 +12,7 @@ import { OfflineBanner } from '@/components/OfflineBanner';
 import { PillButton } from '@/components/PillButton';
 import { useToast } from '@/components/Toast';
 import { CURRENCY_SYMBOL } from '@/config';
+import { useAuth } from '@/contexts/AuthContext';
 import { useBudgetActions, useMonthData, useSelectedMonth, useSyncStatus } from '@/hooks';
 import { applyKeypadInput } from '@/lib/budget';
 import {
@@ -20,10 +21,13 @@ import {
   parseKeypadToMinor,
 } from '@/lib/money';
 import { formatMonthName, shiftMonthKey } from '@/lib/months';
+import { getServiceContainer } from '@/services';
+import { useSessionStateStore } from '@/store/sessionStateStore';
 import { alpha, colors, fontFamily, radii, spacing } from '@/theme';
 
 export default function CreateBudgetScreen() {
   const insets = useSafeAreaInsets();
+  const { user } = useAuth();
   const { showToast } = useToast();
   const { monthKey: selectedMonth, set: setSelectedMonth } = useSelectedMonth();
   const { saveBudget } = useBudgetActions();
@@ -73,6 +77,17 @@ export default function CreateBudgetScreen() {
           ? "Saved on this device. Will sync when you're online."
           : `${formatMonthName(targetMonth)} budget saved (${formatMinorMoney(parsedMinor)}).`,
       );
+      if (user?.uid) {
+        const { localStore, notificationScheduler } = getServiceContainer();
+        if (!localStore.getState(user.uid).notificationPrompted) {
+          const permStatus = await notificationScheduler
+            .getPermissionStatus()
+            .catch(() => 'denied' as const);
+          if (permStatus === 'undetermined') {
+            useSessionStateStore.getState().setPendingNotificationPrompt(true);
+          }
+        }
+      }
       router.back();
     } catch {
       // Error snackbar already triggered by useBudgetActions.

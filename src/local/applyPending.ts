@@ -47,6 +47,8 @@ function opUpdatedAtMs(op: OutboxOp): number {
       return op.payload.updatedAtMs;
     case 'setMonthBudget':
       return op.payload.updatedAtMs;
+    default:
+      return op.createdAt;
   }
 }
 
@@ -244,7 +246,11 @@ export function applyPending({
       if (op.payload.monthKey === monthKey) {
         itemSyncStatus[op.entityId] = 'pending';
       }
-    } else {
+    } else if (
+      op.type === 'addItem' ||
+      op.type === 'updateItem' ||
+      op.type === 'removeItem'
+    ) {
       itemSyncStatus[op.entityId] = 'pending';
     }
   }
@@ -258,7 +264,11 @@ export function applyPending({
       if (op.payload.monthKey === monthKey) {
         itemSyncStatus[op.entityId] = 'failed';
       }
-    } else {
+    } else if (
+      op.type === 'addItem' ||
+      op.type === 'updateItem' ||
+      op.type === 'removeItem'
+    ) {
       itemSyncStatus[op.entityId] = 'failed';
     }
   }

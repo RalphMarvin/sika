@@ -157,6 +157,41 @@ Month subscriptions are scoped to a single `uid` and `monthKey` (`YYYY-MM`). The
 
 ---
 
+## Month-end budget notifications & Notification Center
+
+Sika sends **local-only** notifications (no FCM, no push tokens, no server, no Cloud Functions) summarizing how you did at the end of each month, and stores every summary in the **in-app Notification Center** (`/notifications`) opened from the **bell icon on Home**.
+
+### How scheduling works
+
+- **Single scheduled notification per active month:** `NotificationService.syncCurrentMonthSchedule()` schedules one local notification via `expo-notifications` (wrapped behind `src/notifications/NotificationScheduler.ts`, the only file importing `expo-notifications`) with the deterministic identifier `budget-result-YYYY-MM`, firing at **09:00 device-local time on the 1st of the following month** using a `DATE` trigger on the `budget-results` Android channel.
+- **Precomputed & automatically refreshed:** Because local notifications cannot run code at delivery time, the title and body are precomputed from `evaluateMonth()` (`src/lib/monthResult.ts`) and `buildMonthResultNotificationCopy()` (`src/lib/notificationCopy.ts`). Whenever the current month's budget, items, or purchase records change (debounced ~1s), on app start once auth is ready, and on foreground resume, Sika cancels and reschedules `budget-result-YYYY-MM` with the latest numbers. If the month is currently `skipped` (no budget doc, 0 budget, or no purchased items), any scheduled notification for it is cancelled.
+- **Account safety:** Signing out or deleting an account calls `cancelAll()` so scheduled notifications for one user can never fire for another account on the same device.
+- **Expo Go vs development builds:** Local notifications in `expo-notifications` remain supported in **Expo Go** on Android in Expo SDK 58 (only remote push notifications were removed from Expo Go). For custom Android notification icons/accent colors configured via the `expo-notifications` config plugin in `app.json`, use a development build (`npx expo run:android` or `npx eas-cli@latest build --profile development`).
+
+### Why catch-up exists
+
+- Local notifications cannot execute background code when they fire, and users may dismiss or never tap them (or have OS notifications disabled).
+- On app start, on foreground resume, and when a notification arrives in the foreground, `NotificationService.finalizeClosedMonths()` inspects every closed month in the last 12 months whose 09:00 trigger on the 1st has passed. For each month without a `result-YYYY-MM` inbox entry, it evaluates the month and creates a deterministic snapshot via the local-first outbox (`skipped` months are ignored).
+- Catch-up is idempotent via the deterministic `result-YYYY-MM` ID (`setDoc` + `{ merge: true }` without overwriting `readAt`), never fires retroactive OS notifications, and snapshots are immutable once created.
+
+### Limitations of local notifications
+
+- **Battery optimization & Doze mode:** Sika intentionally does not request exact-alarm permissions (`SCHEDULE_EXACT_ALARM` / `USE_EXACT_ALARM`). Under Android Doze mode or aggressive OEM battery optimization, delivery may be delayed by several minutes (or until the device wakes).
+- **Device reboot on Android:** `expo-notifications` persists scheduled local notifications across device reboots using `RECEIVE_BOOT_COMPLETED` in development/production builds, though some OEMs (e.g., Xiaomi/MIUI, Samsung, Huawei) restrict boot receivers until the app is opened once or exempted from battery optimization. Even if an OS notification is missed after a reboot, the catch-up job guarantees the in-app Notification Center entry is still created the next time Sika opens.
+- **Stale content if edited on another device:** If you edit the current month on Device B and never reopen Sika on Device A before the 1st, Device A's scheduled OS notification will show the numbers from when Device A last synced. Opening the app immediately shows the accurate snapshot in the Notification Center.
+
+### Manual QA checklist (notifications)
+
+1. **Permission grant & deny:** Sign in as a new user; verify no permission prompt appears on first launch. Save your first monthly budget; confirm the pre-permission explainer sheet appears. Test both **Enable notifications** (grant) and **Not now / Deny** (verify in-app summaries still work and Settings shows the denied hint with **Open system settings**).
+2. **Within-budget & exceeded flows (dev tools):** In `__DEV__`, open **Settings** -> tap **"Sika · Dev build (tap for dev tools)"** -> trigger **"Test within-budget (5s)"** and **"Test exceeded-budget (5s)"**, plus **"Simulate month end"**. Verify both notification copy variants and inbox cards (lime trophy for within, pink alert for exceeded).
+3. **Warm & cold tap deep links:** Tap a fired notification while the app is open/backgrounded (warm) and after force-closing the app (cold). Verify Sika opens `/notifications`, marks that entry as read, and highlights it. Tap an inbox card and verify it opens **Overview** for that entry's month (`?month=YYYY-MM`).
+4. **Live unread badge, mark all read & delete:** Verify the Home bell badge updates live (and caps at `9+`), **"Mark all read"** clears unread dots and disables when 0 unread, and long-pressing (or tapping the trash icon on) a card deletes it.
+5. **Account isolation:** Schedule a notification (or save a budget with purchases), sign out, and sign into another account; verify nothing scheduled from the previous user fires.
+6. **Offline behavior:** Enable Airplane mode, run **"Simulate month end"** (or mark read / delete); verify the inbox and badge update immediately offline and sync without duplicates upon reconnecting.
+7. **Phone restart (Android):** Schedule a notification (or set up the current month's budget + a purchased item), reboot the Android device, and verify whether the scheduled notification survives reboot (note any OEM battery-restriction behavior per the Limitations section above).
+
+---
+
 ## Environment variables
 
 Copy `.env.example` to `.env` (gitignored) and populate your Firebase web app config:

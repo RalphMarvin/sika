@@ -53,6 +53,7 @@ export interface AuthService {
   signOut(): Promise<void>;
   sendPasswordReset(email: string): Promise<void>;
   updateName(name: string): Promise<void>;
+  updateMonthEndNotificationsEnabled(enabled: boolean): Promise<void>;
   updateEmail(newEmail: string, currentPassword: string): Promise<void>;
   updatePassword(currentPassword: string, newPassword: string): Promise<void>;
   deleteAccount(currentPassword: string): Promise<void>;
@@ -292,6 +293,20 @@ export class FirebaseAuthService<TUser extends AuthUser = User> implements AuthS
       await this.userRepo.update(user.uid, { name: trimmedName });
     } catch (error) {
       throw mapAuthError(error, 'Unable to update your name. Please try again.');
+    }
+  }
+
+  async updateMonthEndNotificationsEnabled(enabled: boolean): Promise<void> {
+    const user = this.requireCurrentUser();
+    try {
+      await this.userRepo.update(user.uid, {
+        monthEndNotificationsEnabled: Boolean(enabled),
+      });
+    } catch (error) {
+      throw mapAuthError(
+        error,
+        'Unable to update notification preference. Please try again.',
+      );
     }
   }
 

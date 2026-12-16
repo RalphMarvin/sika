@@ -3,9 +3,13 @@ import {
   AlertCircle,
   AlertTriangle,
   ArrowLeft,
+  Bell,
+  BellRing,
+  CalendarCheck,
   CheckCircle2,
   ChevronRight,
   Database,
+  ExternalLink,
   KeyRound,
   LogOut,
   Mail,
@@ -13,14 +17,17 @@ import {
   Trash2,
   X,
 } from 'lucide-react-native';
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AppState,
   KeyboardAvoidingView,
+  Linking,
   Modal,
   Platform,
   Pressable,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
   View,
 } from 'react-native';
@@ -37,6 +44,8 @@ import { useToast } from '@/components/Toast';
 import { useAuth } from '@/contexts/AuthContext';
 import { seedSampleDataForUser } from '@/dev/seedSampleData';
 import { useSyncStatus } from '@/hooks';
+import type { NotificationPermissionStatus } from '@/notifications';
+import { getServiceContainer } from '@/services';
 import {
   getAuthErrorMessage,
   isRequiresRecentLoginError,
@@ -129,6 +138,7 @@ export default function SettingsScreen() {
     user,
     profile,
     updateName,
+    updateMonthEndNotificationsEnabled,
     updateEmail,
     updatePassword,
     signOut,
@@ -153,9 +163,124 @@ export default function SettingsScreen() {
   const [nameError, setNameError] = useState<string | null>(null);
   const [savingName, setSavingName] = useState(false);
 
-  // Dev-only sample data seeder state
+  // Dev-only sample data & notification tools state
   const [devUnlocked, setDevUnlocked] = useState(false);
   const [seedingSample, setSeedingSample] = useState(false);
+  const [simulatingMonthEnd, setSimulatingMonthEnd] = useState(false);
+  const [sendingTestNotif, setSendingTestNotif] = useState<
+    'within' | 'exceeded' | null
+  >(null);
+
+  // Month-end notifications preference & system permission status
+  const monthEndEnabled = profile?.monthEndNotificationsEnabled ?? true;
+  const [togglingNotifications, setTogglingNotifications] = useState(false);
+  const [permissionStatus, setPermissionStatus] =
+    useState<NotificationPermissionStatus>('granted');
+
+  useEffect(() => {
+    const refreshPermission = () => {
+      getServiceContainer()
+        .notificationScheduler.getPermissionStatus()
+        .then(setPermissionStatus)
+        .catch(() => {});
+    };
+
+    refreshPermission();
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        refreshPermission();
+      }
+    });
+    return () => sub.remove();
+  }, []);
+
+  const handleToggleMonthEndNotifications = async (nextValue: boolean) => {
+    if (togglingNotifications) return;
+    setTogglingNotifications(true);
+    try {
+      if (nextValue) {
+        const { notificationScheduler } = getServiceContainer();
+        let status = await notificationScheduler.getPermissionStatus();
+        if (status === 'undetermined') {
+          status = await notificationScheduler.requestPermission();
+        }
+        setPermissionStatus(status);
+      }
+      await updateMonthEndNotificationsEnabled(nextValue);
+      showToast(
+        nextValue
+          ? 'Month-end budget notifications enabled.'
+          : 'Month-end budget notifications turned off.',
+      );
+    } catch (error) {
+      showToast({
+        message: getAuthErrorMessage(
+          error,
+          'Could not update notification preference. Please try again.',
+        ),
+        tone: 'error',
+      });
+    } finally {
+      setTogglingNotifications(false);
+    }
+  };
+
+  const handleSendTestNotification = async (variant: 'within' | 'exceeded') => {
+    if (!__DEV__ || sendingTestNotif) return;
+    setSendingTestNotif(variant);
+    try {
+      const status = await getServiceContainer().services.notification.scheduleTestNotification(
+        variant,
+        5,
+      );
+      setPermissionStatus(status);
+      if (status !== 'granted') {
+        showToast({
+          message: 'Notification permission is denied. Enable it in system settings.',
+          tone: 'error',
+        });
+      } else {
+        showToast(
+          `Scheduled ${variant === 'within' ? 'within-budget' : 'exceeded'} test notification in 5 seconds.`,
+        );
+      }
+    } catch {
+      showToast({
+        message: 'Could not schedule test notification.',
+        tone: 'error',
+      });
+    } finally {
+      setSendingTestNotif(null);
+    }
+  };
+
+  const handleSimulateMonthEnd = async () => {
+    if (!__DEV__ || !user?.uid || simulatingMonthEnd) return;
+    setSimulatingMonthEnd(true);
+    try {
+      const created =
+        await getServiceContainer().services.notification.finalizeClosedMonths(
+          user.uid,
+          { includeCurrentMonth: true },
+        );
+      if (created.length === 0) {
+        showToast(
+          'No new summaries created (already exists or current month has no budget/purchases).',
+        );
+      } else {
+        showToast(
+          `Created ${created.length} month-end ${created.length === 1 ? 'summary' : 'summaries'} in your inbox.`,
+        );
+      }
+    } catch {
+      showToast({
+        message: 'Could not simulate month end.',
+        tone: 'error',
+      });
+    } finally {
+      setSimulatingMonthEnd(false);
+    }
+  };
 
   const handleSeedSampleData = async () => {
     if (!__DEV__ || !user?.uid || seedingSample) return;
@@ -602,6 +727,63 @@ export default function SettingsScreen() {
           </View>
         </View>
 
+        {/* Notifications */}
+        <View style={styles.section}>
+          <Text style={styles.sectionLabel}>Notifications</Text>
+          <View style={styles.card}>
+            <View style={styles.actionRow}>
+              <View style={[styles.rowIcon, { backgroundColor: colors.lime }]}>
+                <Bell size={18} color={colors.ink} strokeWidth={2.2} />
+              </View>
+              <View style={styles.rowText}>
+                <Text style={styles.rowTitle}>Month-end budget notifications</Text>
+                <Text style={styles.rowSubtitle}>
+                  Local recap at 9:00 AM on the 1st of each month
+                </Text>
+              </View>
+              <Switch
+                value={monthEndEnabled}
+                onValueChange={(val) => {
+                  void handleToggleMonthEndNotifications(val);
+                }}
+                disabled={togglingNotifications}
+                trackColor={{ false: alpha.ink16, true: colors.ink }}
+                thumbColor={monthEndEnabled ? colors.lime : colors.white}
+                accessibilityLabel="Month-end budget notifications"
+              />
+            </View>
+
+            {permissionStatus === 'denied' ? (
+              <>
+                <View style={styles.divider} />
+                <View style={styles.permHintRow}>
+                  <Text style={styles.permHintText}>
+                    Notifications are blocked in your device settings. In-app
+                    summaries will still appear under the bell icon.
+                  </Text>
+                  <Pressable
+                    onPress={() => {
+                      void Linking.openSettings();
+                    }}
+                    accessibilityRole="button"
+                    accessibilityLabel="Open system settings"
+                    android_ripple={{ color: alpha.ink10 }}
+                    style={({ pressed }) => [
+                      styles.openSettingsBtn,
+                      pressed && styles.pressed,
+                    ]}
+                  >
+                    <ExternalLink size={14} color={colors.ink} strokeWidth={2.2} />
+                    <Text style={styles.openSettingsText}>
+                      Open system settings
+                    </Text>
+                  </Pressable>
+                </View>
+              </>
+            ) : null}
+          </View>
+        </View>
+
         {/* Session */}
         <View style={styles.section}>
           <Text style={styles.sectionLabel}>Session</Text>
@@ -687,6 +869,65 @@ export default function SettingsScreen() {
                     loading={seedingSample}
                     disabled={seedingSample}
                     onPress={handleSeedSampleData}
+                  />
+                </View>
+
+                <View style={styles.divider} />
+
+                <View style={styles.actionRow}>
+                  <View style={[styles.rowIcon, { backgroundColor: colors.lime }]}>
+                    <BellRing size={18} color={colors.ink} strokeWidth={2.2} />
+                  </View>
+                  <View style={styles.rowText}>
+                    <Text style={styles.rowTitle}>Test local notification (5s)</Text>
+                    <Text style={styles.rowSubtitle}>
+                      Fires a real local notification in 5 seconds for either variant
+                    </Text>
+                  </View>
+                </View>
+                <View style={styles.devBtnStack}>
+                  <PillButton
+                    label="Test within-budget (5s)"
+                    variant="lime"
+                    loading={sendingTestNotif === 'within'}
+                    disabled={sendingTestNotif !== null}
+                    onPress={() => {
+                      void handleSendTestNotification('within');
+                    }}
+                  />
+                  <PillButton
+                    label="Test exceeded-budget (5s)"
+                    variant="outline"
+                    loading={sendingTestNotif === 'exceeded'}
+                    disabled={sendingTestNotif !== null}
+                    onPress={() => {
+                      void handleSendTestNotification('exceeded');
+                    }}
+                  />
+                </View>
+
+                <View style={styles.divider} />
+
+                <View style={styles.actionRow}>
+                  <View style={[styles.rowIcon, { backgroundColor: colors.sky }]}>
+                    <CalendarCheck size={18} color={colors.ink} strokeWidth={2.2} />
+                  </View>
+                  <View style={styles.rowText}>
+                    <Text style={styles.rowTitle}>Simulate month end</Text>
+                    <Text style={styles.rowSubtitle}>
+                      Runs catch-up with the current month treated as closed
+                    </Text>
+                  </View>
+                </View>
+                <View style={styles.devBtnWrap}>
+                  <PillButton
+                    label="Simulate month end"
+                    variant="ink"
+                    loading={simulatingMonthEnd}
+                    disabled={simulatingMonthEnd}
+                    onPress={() => {
+                      void handleSimulateMonthEnd();
+                    }}
                   />
                 </View>
               </View>
@@ -1084,6 +1325,35 @@ const styles = StyleSheet.create({
   },
   devBtnWrap: {
     marginTop: spacing.xs,
+  },
+  devBtnStack: {
+    marginTop: spacing.xs,
+    gap: spacing.sm,
+  },
+  permHintRow: {
+    paddingVertical: spacing.sm,
+    gap: spacing.sm,
+  },
+  permHintText: {
+    fontFamily: fontFamily.medium,
+    fontSize: 13,
+    lineHeight: 19,
+    color: colors.muted,
+  },
+  openSettingsBtn: {
+    alignSelf: 'flex-start',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    minHeight: 44,
+    paddingHorizontal: spacing.md,
+    borderRadius: radii.pill,
+    backgroundColor: colors.lavender,
+  },
+  openSettingsText: {
+    fontFamily: fontFamily.semibold,
+    fontSize: 13,
+    color: colors.ink,
   },
   dangerSectionLabel: {
     color: colors.danger,

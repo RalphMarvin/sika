@@ -42,13 +42,21 @@ service cloud.firestore {
     // users/{uid} -> UserProfile
     match /users/{uid} {
       function isValidUserProfile(data) {
-        return data.keys().hasOnly(['uid', 'name', 'email', 'createdAt', 'updatedAt'])
+        return data.keys().hasOnly([
+            'uid',
+            'name',
+            'email',
+            'monthEndNotificationsEnabled',
+            'createdAt',
+            'updatedAt'
+          ])
           && data.uid is string
           && data.uid == uid
           && isValidName(data.name)
           && data.email is string
           && data.email.size() >= 3
           && data.email.size() <= 254
+          && (!('monthEndNotificationsEnabled' in data) || data.monthEndNotificationsEnabled is bool)
           && data.createdAt is timestamp
           && data.updatedAt is timestamp;
       }
@@ -145,6 +153,48 @@ service cloud.firestore {
             && request.resource.data.monthKey == resource.data.monthKey;
           allow delete: if isOwner(uid) && isValidMonthKey(monthKey);
         }
+      }
+
+      // users/{uid}/notifications/{notificationId} -> AppNotification
+      match /notifications/{notificationId} {
+        function isValidNotificationType(value) {
+          return value in ['budget_within', 'budget_exceeded'];
+        }
+
+        function isValidNotification(data) {
+          return data.keys().hasOnly([
+              'id',
+              'type',
+              'title',
+              'body',
+              'monthKey',
+              'budgetAmount',
+              'usedAmount',
+              'createdAt',
+              'readAt'
+            ])
+            && data.id is string
+            && data.id == notificationId
+            && isValidNotificationType(data.type)
+            && data.title is string
+            && data.title.size() >= 1
+            && data.title.size() <= 120
+            && data.body is string
+            && data.body.size() >= 1
+            && data.body.size() <= 500
+            && isValidMonthKey(data.monthKey)
+            && isNonNegativeInt(data.budgetAmount)
+            && isNonNegativeInt(data.usedAmount)
+            && data.createdAt is timestamp
+            && (data.readAt == null || data.readAt is timestamp);
+        }
+
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid) && isValidNotification(request.resource.data);
+        allow update: if isOwner(uid)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['readAt'])
+          && (request.resource.data.readAt == null || request.resource.data.readAt is timestamp);
+        allow delete: if isOwner(uid);
       }
     }
   }

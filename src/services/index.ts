@@ -17,3 +17,9 @@ export {
   type AddBudgetItemInput,
   type UpdateBudgetItemInput,
 } from './ItemService.ts';
+export {
+  NotificationService,
+  type MonthDataSnapshot,
+  type NotificationServiceOptions,
+  type SyncScheduleResult,
+} from './NotificationService.ts';

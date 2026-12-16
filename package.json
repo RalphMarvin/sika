@@ -16,6 +16,7 @@
     "expo-image": "~58.0.19",
     "expo-linking": "~58.0.17",
     "expo-network": "~58.0.6",
+    "expo-notifications": "~58.1.11",
     "expo-router": "~58.1.0",
     "expo-splash-screen": "~58.0.15",
     "expo-status-bar": "~58.0.6",
@@ -51,7 +52,7 @@
     "ios": "expo start --ios",
     "web": "expo start --web",
     "lint": "expo lint",
-    "test": "node --test src/lib/authErrors.test.ts src/lib/authValidation.test.ts src/lib/budget.test.ts src/lib/money.test.ts src/lib/months.test.ts src/lib/monthViewModel.test.ts src/local/applyPending.test.ts src/local/LocalStore.test.ts src/services/AuthService.test.ts src/services/BudgetService.test.ts src/services/ItemService.test.ts src/sync/SyncEngine.test.ts",
+    "test": "node --test src/lib/authErrors.test.ts src/lib/authValidation.test.ts src/lib/budget.test.ts src/lib/money.test.ts src/lib/months.test.ts src/lib/monthResult.test.ts src/lib/monthViewModel.test.ts src/lib/notificationCopy.test.ts src/local/applyPending.test.ts src/local/LocalStore.test.ts src/services/AuthService.test.ts src/services/BudgetService.test.ts src/services/ItemService.test.ts src/services/NotificationService.test.ts src/sync/SyncEngine.test.ts",
     "test:rules": "firebase emulators:exec --only firestore --project sika-rules-test \"node --test tests/firestore.rules.test.ts\""
   },
   "private": true

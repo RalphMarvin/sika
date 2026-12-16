@@ -1,8 +1,10 @@
 import type {
+  AppNotification,
   BudgetItem,
   ItemRecord,
   MonthBudget,
   MonthKey,
+  NotificationType,
 } from '../models/index.ts';
 import { applyPending } from './applyPending.ts';
 import {
@@ -27,6 +29,59 @@ function outboxKey(uid: string): string {
 
 function failedKey(uid: string): string {
   return `${STORAGE_PREFIX}:failed:${uid}`;
+}
+
+function notificationsKey(uid: string): string {
+  return `${STORAGE_PREFIX}:notifications:${uid}`;
+}
+
+function notificationPromptedKey(uid: string): string {
+  return `${STORAGE_PREFIX}:notif_prompted:${uid}`;
+}
+
+interface SerializedAppNotification {
+  id: string;
+  type: NotificationType;
+  title: string;
+  body: string;
+  monthKey: MonthKey;
+  budgetAmount: number;
+  usedAmount: number;
+  createdAt: string;
+  readAt: string | null;
+}
+
+interface SerializedNotificationsCache {
+  notifications: SerializedAppNotification[];
+  updatedAt: number;
+}
+
+function serializeNotification(n: AppNotification): SerializedAppNotification {
+  return {
+    id: n.id,
+    type: n.type,
+    title: n.title,
+    body: n.body,
+    monthKey: n.monthKey,
+    budgetAmount: n.budgetAmount,
+    usedAmount: n.usedAmount,
+    createdAt: n.createdAt.toISOString(),
+    readAt: n.readAt ? n.readAt.toISOString() : null,
+  };
+}
+
+function deserializeNotification(n: SerializedAppNotification): AppNotification {
+  return {
+    id: n.id,
+    type: n.type,
+    title: n.title,
+    body: n.body,
+    monthKey: n.monthKey,
+    budgetAmount: n.budgetAmount,
+    usedAmount: n.usedAmount,
+    createdAt: new Date(n.createdAt),
+    readAt: n.readAt ? new Date(n.readAt) : null,
+  };
 }
 
 interface SerializedMonthBudget {
@@ -185,6 +240,9 @@ function createEmptyUserState(uid: string): UserLocalState {
     uid,
     months: {},
     allItems: null,
+    notifications: [],
+    notificationsUpdatedAt: 0,
+    notificationPrompted: false,
     outbox: [],
     failed: [],
     hydrated: false,
@@ -286,13 +344,24 @@ export class LocalStore {
       let rawItems: string | null = null;
       let rawOutbox: string | null = null;
       let rawFailed: string | null = null;
+      let rawNotifications: string | null = null;
+      let rawPrompted: string | null = null;
 
       try {
-        [rawMonths, rawItems, rawOutbox, rawFailed] = await Promise.all([
+        [
+          rawMonths,
+          rawItems,
+          rawOutbox,
+          rawFailed,
+          rawNotifications,
+          rawPrompted,
+        ] = await Promise.all([
           this.storage.getItem(monthsKey(uid)),
           this.storage.getItem(itemsKey(uid)),
           this.storage.getItem(outboxKey(uid)),
           this.storage.getItem(failedKey(uid)),
+          this.storage.getItem(notificationsKey(uid)),
+          this.storage.getItem(notificationPromptedKey(uid)),
         ]);
       } catch {
         // Fall back to empty durable state so the UI is never stuck unhydrated.
@@ -304,6 +373,17 @@ export class LocalStore {
       const storedOutbox = safeParseJson<OutboxOp[]>(rawOutbox) ?? [];
       const storedFailed = safeParseJson<OutboxOp[]>(rawFailed) ?? [];
       const storedItems = safeParseJson<SerializedBudgetItem[]>(rawItems);
+      const storedNotifCache = safeParseJson<SerializedNotificationsCache>(
+        rawNotifications,
+      );
+      const storedNotifications = Array.isArray(storedNotifCache?.notifications)
+        ? storedNotifCache.notifications.map(deserializeNotification)
+        : [];
+      const storedNotificationsUpdatedAt =
+        typeof storedNotifCache?.updatedAt === 'number'
+          ? storedNotifCache.updatedAt
+          : 0;
+      const storedPrompted = rawPrompted === 'true';
 
       // Merge with any in-memory writes that happened before hydration resolved.
       const existing = this.ensureState(uid);
@@ -328,6 +408,15 @@ export class LocalStore {
         allItems: existing.allItems ?? (Array.isArray(storedItems)
           ? storedItems.map(deserializeBudgetItem)
           : null),
+        notifications:
+          existing.notificationsUpdatedAt > 0
+            ? existing.notifications
+            : storedNotifications,
+        notificationsUpdatedAt:
+          existing.notificationsUpdatedAt > 0
+            ? existing.notificationsUpdatedAt
+            : storedNotificationsUpdatedAt,
+        notificationPrompted: existing.notificationPrompted || storedPrompted,
         outbox: mergedOutbox,
         failed: mergedFailed,
         hydrated: true,
@@ -402,6 +491,41 @@ export class LocalStore {
       await this.storage.setItem(
         itemsKey(uid),
         JSON.stringify(currentItems?.map(serializeBudgetItem) ?? null),
+      );
+    });
+  }
+
+  async setNotificationsCache(
+    uid: string,
+    notifications: AppNotification[],
+    updatedAt: number = Date.now(),
+  ): Promise<void> {
+    const state = this.ensureState(uid);
+    this.states.set(uid, {
+      ...state,
+      notifications,
+      notificationsUpdatedAt: updatedAt,
+    });
+    this.emit(uid);
+    await this.enqueuePersist(uid, async () => {
+      const current = this.ensureState(uid);
+      const payload: SerializedNotificationsCache = {
+        notifications: current.notifications.map(serializeNotification),
+        updatedAt: current.notificationsUpdatedAt,
+      };
+      await this.storage.setItem(notificationsKey(uid), JSON.stringify(payload));
+    });
+  }
+
+  async setNotificationPrompted(uid: string, prompted = true): Promise<void> {
+    const state = this.ensureState(uid);
+    if (state.notificationPrompted === prompted) return;
+    this.states.set(uid, { ...state, notificationPrompted: prompted });
+    this.emit(uid);
+    await this.enqueuePersist(uid, async () => {
+      await this.storage.setItem(
+        notificationPromptedKey(uid),
+        prompted ? 'true' : 'false',
       );
     });
   }
@@ -633,7 +757,14 @@ export class LocalStore {
   async clearUser(uid: string): Promise<void> {
     this.states.delete(uid);
     this.hydratePromises.delete(uid);
-    const keys = [monthsKey(uid), itemsKey(uid), outboxKey(uid), failedKey(uid)];
+    const keys = [
+      monthsKey(uid),
+      itemsKey(uid),
+      outboxKey(uid),
+      failedKey(uid),
+      notificationsKey(uid),
+      notificationPromptedKey(uid),
+    ];
     if (this.storage.multiRemove) {
       await this.storage.multiRemove(keys);
     } else {
