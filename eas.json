@@ -1,6 +1,7 @@
 {
   "build": {
     "preview": {
+      "node": "24.12.0",
       "distribution": "internal",
       "environment": "preview",
       "android": {
